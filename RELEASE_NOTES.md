@@ -4,15 +4,16 @@
 
 Command interstellar fleets, secure contested star systems, and drop directly into real-time orbital and planetary engagements — completely offline on Android and desktop browsers.
 
-## Download & Install (Android APK)
+## Download & Sideload (Android APK)
 
-1. Download the signed APK artifact from this GitHub Release's **Assets** section.
-2. Open the downloaded `.apk` file on your Android device (Android 7.0 / API 24 or newer).
-3. Allow installation from your browser or file manager if prompted, then launch **Astral Front** from your home screen.
+1. Download the `astral-front-apk` artifact (`app-debug.apk`) from the latest **Build Astral Front Debug APK** GitHub Actions run (or the signed release APK from the GitHub Releases **Assets** section once release signing is configured).
+2. Open the `.apk` file on your Android device (Android 7.0 / API 24 or newer) and allow installation from your browser or file manager if prompted.
+3. Launch **Astral Front** from your home screen.
 
-## Release Highlights
+> **Testing vs. Release Signing:** The CI workflow's `./gradlew assembleDebug` build is debug-signed for sideloading and device QA prior to release signing.
 
-- **Launch Presentation:** Full-bleed dimmed key art banner behind the launch screen (`#menu`) with high-contrast controls and notch/gesture safe-area padding.
-- **Dedicated Adaptive Launcher Icon:** Custom forged silver-and-gold star crest icon (`assets/astral-front-icon.png`) packaged across adaptive XML layers and `mdpi`–`xxxhdpi` square and round raster fallbacks.
-- **100% Offline Android WebView Runtime:** Zero permissions required; all HTML, CSS, ES modules, Canvas visuals, Web Audio SFX, and key art assets run locally with persistent namespaced saves (`kkmm.astral_front.campaign.v3`).
-- **Thumb-Friendly Controls:** Responsive tactical HUD, collapsible mobile command drawer, and dual-stick touch combat controls.
+## Packaging Highlights
+
+- **Launch Presentation:** Full-bleed dimmed key art banner (`assets/astral-front-banner.png`) behind `#menu` with preserved button contrast and notch/gesture safe-area padding.
+- **Dedicated Square Launcher Icon:** Custom forged crest (`assets/astral-front-icon.png`) generated into `android/app/src/main/res/mipmap-*` densities instead of cropping the wide banner (see [assets/ICONS.md](assets/ICONS.md)).
+- **Offline Runtime:** All HTML, CSS, ES modules, Canvas rendering, Web Audio SFX, and namespaced local saves (`kkmm.astral_front.campaign.v3`) run locally with zero external network dependencies.

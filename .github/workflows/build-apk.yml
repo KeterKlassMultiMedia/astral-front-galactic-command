@@ -1,0 +1,97 @@
+name: Build Astral Front Debug APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'index.html'
+      - 'css/**'
+      - 'js/**'
+      - 'assets/**'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Package Capacitor Android Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Stage static web assets into www/
+        run: |
+          rm -rf www
+          mkdir -p www
+          cp index.html www/
+          cp -r css js assets www/
+          rm -f www/assets/*.md
+          test -f www/index.html
+          test -f www/css/style.css
+          test -f www/assets/astral-front-banner.png
+          test -f www/assets/astral-front-icon.png
+
+      - name: Initialize Capacitor Android wrapper
+        run: |
+          if [ ! -f package.json ]; then
+            npm init -y
+          fi
+          npm install --no-audit --no-fund @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          rm -f capacitor.config.json capacitor.config.ts
+          npx cap init "Astral Front" "com.keterklass.astralfront" --web-dir www
+          rm -rf android
+          npx cap add android
+
+      - name: Apply square launcher icon to android/app/src/main/res/mipmap-*
+        run: |
+          SRC="assets/astral-front-icon.png"
+          BASE="android/app/src/main/res"
+          if [ -f "$SRC" ] && command -v convert >/dev/null 2>&1; then
+            for spec in mdpi:48:108 hdpi:72:162 xhdpi:96:216 xxhdpi:144:324 xxxhdpi:192:432; do
+              IFS=':' read -r density size fg_size <<< "$spec"
+              dir="$BASE/mipmap-$density"
+              mkdir -p "$dir"
+              convert "$SRC" -resize "${size}x${size}!" "PNG32:$dir/ic_launcher.png"
+              radius=$((size / 2))
+              convert "$SRC" -resize "${size}x${size}!" \
+                \( -size "${size}x${size}" xc:none -fill white -draw "circle $radius,$radius $radius,0" \) \
+                -alpha set -compose DstIn -composite "PNG32:$dir/ic_launcher_round.png"
+              # Place square emblem inside the 66/108 adaptive icon safe zone on solid #040F21
+              inner=$((fg_size * 66 / 108))
+              convert -size "${fg_size}x${fg_size}" xc:'#040F21' \
+                \( "$SRC" -resize "${inner}x${inner}!" \) \
+                -gravity center -composite "PNG32:$dir/ic_launcher_foreground.png"
+            done
+          fi
+
+      - name: Sync Capacitor web bundle
+        run: npx cap sync android
+
+      - name: Build Debug APK (sideload/testing)
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload astral-front-apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: astral-front-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
