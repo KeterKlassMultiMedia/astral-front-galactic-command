@@ -1,7 +1,7 @@
 // ============================================================================
 // REAL-TIME TWIN-STICK COMBAT ENGINE & HEADLESS BALANCE SIMULATOR
 // ============================================================================
-import { state, cInput, rand, pick, clamp, uid, log } from './state.js';
+import { state, cInput, resetCombatInput, rand, pick, clamp, safeNum, uid, log } from './state.js';
 import {
   PLANET_THEMES, ARENA_W, ARENA_H, COMBAT_PLAYER_DASH_CD,
   COMBAT_ROUT_THRESHOLD, COMBAT_MATCHUP, DIFFICULTY
@@ -11,13 +11,19 @@ import {
   hasDoctrine, playerFactionCfg, enemyFactionCfg, refreshIncome,
   findPlanet, updateSystemOwner, applyVeterancyPromotion
 } from './economy.js';
-import { makeShip, makeRegiment, finishEnemyTurn } from './strategy.js';
+import { makeShip, makeRegiment, finishEnemyTurn, pruneEmptyForces, saveCampaign } from './strategy.js';
 
 let uiHooks = {
-  render: () => {}
+  render: () => {},
+  onCombatLog: () => {},
+  onRenderRoster: () => {},
+  onOpenOverlay: () => {},
+  onCombatEnd: () => {},
+  onResizeCanvas: () => {},
+  getViewportSize: () => ({ w: 920, h: 600 })
 };
 
-export function registerCombatHooks(hooks) {
+export function registerCombatHooks(hooks = {}) {
   uiHooks = { ...uiHooks, ...hooks };
 }
 
@@ -144,6 +150,11 @@ export function startNavalCombat(playerFleet, enemyFleet) {
     log('Warning: ignored duplicate naval combat while engagement is active.');
     return;
   }
+  if (!playerFleet || !enemyFleet || !Array.isArray(playerFleet.ships) || !playerFleet.ships.length ||
+      !Array.isArray(enemyFleet.ships) || !enemyFleet.ships.length) {
+    log('Warning: cannot start naval combat with an empty fleet.');
+    return;
+  }
   const arena = generateCombatArena('NAVAL', null, null);
   state.combat = {
     kind: 'NAVAL',
@@ -217,9 +228,18 @@ export function startNavalCombat(playerFleet, enemyFleet) {
 }
 
 export function startGroundCombat(planet, attackerArmy, defenderSector) {
-  const defenderArmy = defenderSector.armyId ? planet.armies[defenderSector.armyId] : null;
-  const defRegs = defenderArmy ? JSON.parse(JSON.stringify(defenderArmy.regs)) :
-    [makeRegiment('INFANTRY', 'E'), makeRegiment('SKIRMISHER', 'E')];
+  if (state.combat !== null) {
+    log('Warning: ignored duplicate ground combat while engagement is active.');
+    return;
+  }
+  if (!planet || !defenderSector || !attackerArmy || !Array.isArray(attackerArmy.regs) || !attackerArmy.regs.length) {
+    log('Warning: cannot start ground combat with invalid sector or empty army.');
+    return;
+  }
+  const defenderArmy = defenderSector.armyId ? planet.armies?.[defenderSector.armyId] : null;
+  const defRegs = (defenderArmy && Array.isArray(defenderArmy.regs) && defenderArmy.regs.length)
+    ? JSON.parse(JSON.stringify(defenderArmy.regs))
+    : [makeRegiment('INFANTRY', 'E'), makeRegiment('SKIRMISHER', 'E')];
 
   const arena = generateCombatArena('GROUND', planet, defenderSector);
   const fortBonus = (defenderSector.fort || 0) * 2;
@@ -316,35 +336,18 @@ export function startGroundCombat(planet, attackerArmy, defenderSector) {
 
 export function combatLog(msg) {
   const combat = state.combat;
-  if (!combat) return;
-  combat.log.unshift(msg);
+  if (!combat || msg == null) return;
+  const text = String(msg);
+  combat.log.unshift(text);
   if (combat.log.length > 30) combat.log.pop();
   if (combat.headless) return;
-  const infoEl = document.getElementById('combatInfo');
-  if (infoEl) infoEl.textContent = msg;
+  uiHooks.onCombatLog(text);
 }
 
 export function renderCombatRoster() {
   const combat = state.combat;
   if (!combat || combat.headless) return;
-  const roster = document.getElementById('combatRoster');
-  if (!roster) return;
-  roster.innerHTML = '';
-  const allies = combat.units.filter(u => u.side === 'P');
-  allies.forEach((u, idx) => {
-    const chip = document.createElement('button');
-    const dead = u.hp <= 0 || u.fled;
-    chip.className = 'unit-chip' + (u.id === combat.activeId ? ' active' : '') + (dead ? ' dead' : '');
-    chip.disabled = dead;
-    const ref = combat.kind === 'NAVAL' ? u.ship : u.reg;
-    const name = ref?.name || 'Unit';
-    const vRank = ref?.vetRank || 0;
-    const vTag = vRank >= 2 ? ' <span style="color:#fbbf24">★★</span>' : vRank === 1 ? ' <span style="color:#38bdf8">★</span>' : '';
-    const pct = Math.max(0, Math.min(100, Math.round((u.hp / Math.max(1, u.maxHp)) * 100)));
-    chip.innerHTML = `<span>[${idx + 1}] ${name}${vTag}</span><span class="unit-chip-hp"><div style="width:${pct}%"></div></span>`;
-    chip.onclick = () => hotSwapUnit(u.id);
-    roster.appendChild(chip);
-  });
+  uiHooks.onRenderRoster(combat);
 }
 
 export function hotSwapUnit(id) {
@@ -370,32 +373,26 @@ export function cycleHotSwap(dir = 1) {
 
 export function openCombatOverlay(title, sub) {
   sfx.init();
-  cInput.keys = {};
-  document.getElementById('combat').classList.add('show');
-  document.getElementById('combatTitle').textContent = title;
-  document.getElementById('combatSub').textContent = sub;
-  document.getElementById('btnEndCombat').style.display = 'none';
-  document.getElementById('btnAutoResolve').style.display = '';
-  const touchEl = document.getElementById('combatTouch');
-  if (touchEl) touchEl.classList.add('active');
+  resetCombatInput();
+  uiHooks.onOpenOverlay(title, sub);
   renderCombatRoster();
   resizeCombatCanvas();
 }
 
 export function resizeCombatCanvas() {
-  const cCanvas = document.getElementById('combatCanvas');
-  if (!cCanvas || !cCanvas.parentElement) return;
-  cCanvas.width = cCanvas.clientWidth || cCanvas.parentElement.clientWidth;
-  cCanvas.height = cCanvas.clientHeight || (cCanvas.parentElement.clientHeight - 120);
+  uiHooks.onResizeCanvas();
 }
 
 export function combatCamTransform() {
   const combat = state.combat;
-  const cCanvas = document.getElementById('combatCanvas');
-  const w = cCanvas.width, h = cCanvas.height;
+  const vp = uiHooks.getViewportSize() || { w: 920, h: 600 };
+  const w = Math.max(1, safeNum(vp.w, 920));
+  const h = Math.max(1, safeNum(vp.h, 600));
   const zoom = Math.min(w / 920, h / 600, 1.15);
-  const cx = clamp(combat.camX, (w / 2) / zoom, ARENA_W - (w / 2) / zoom);
-  const cy = clamp(combat.camY, (h / 2) / zoom, ARENA_H - (h / 2) / zoom);
+  const rawCamX = combat ? safeNum(combat.camX, ARENA_W * 0.5) : ARENA_W * 0.5;
+  const rawCamY = combat ? safeNum(combat.camY, ARENA_H * 0.5) : ARENA_H * 0.5;
+  const cx = clamp(rawCamX, (w / 2) / zoom, ARENA_W - (w / 2) / zoom);
+  const cy = clamp(rawCamY, (h / 2) / zoom, ARENA_H - (h / 2) / zoom);
   return {
     w, h, zoom,
     cx: ARENA_W < w / zoom ? ARENA_W / 2 : cx,
@@ -461,14 +458,16 @@ export function getUnitActiveInfo(u) {
 
 export function damageCombatUnit(target, dmg, splashX, splashY, attackerId = null) {
   const combat = state.combat;
-  if (!combat || target.hp <= 0 || target.invuln > 0) return;
-  let actual = dmg;
+  if (!combat || !target || target.hp <= 0 || target.invuln > 0) return;
+  const cleanDmg = safeNum(dmg, 0);
+  if (cleanDmg <= 0) return;
+  let actual = cleanDmg;
   if (combat.kind === 'GROUND' && target.def) {
-    actual = Math.max(3, dmg - Math.floor(target.def * 0.25));
+    actual = Math.max(3, cleanDmg - Math.floor(safeNum(target.def, 0) * 0.25));
   }
   if (target.shields > 0) {
     const abs = Math.min(target.shields, actual);
-    target.shields -= abs;
+    target.shields = Math.max(0, target.shields - abs);
     actual -= abs;
   }
   target.hp = Math.max(0, target.hp - actual);
@@ -664,9 +663,11 @@ export function triggerGroundOrderAtScreen(sx, sy) {
   issueGroundOrders(wPt.x, wPt.y, enemy ? enemy.id : null, obj ? obj.id : null);
 }
 
-export function updateCombat(dt) {
+export function updateCombat(rawDt) {
   const combat = state.combat;
   if (!combat || combat.winner) return;
+  if (!Number.isFinite(rawDt) || rawDt <= 0) return;
+  const dt = Math.min(0.05, rawDt);
   combat.elapsed += dt;
 
   const active = combat.units.find(u => u.id === combat.activeId && u.hp > 0 && !u.fled);
@@ -1043,9 +1044,7 @@ export function endRealTimeCombat(winner, reason) {
   combat.winner = winner;
   combat.endReason = reason;
   if (combat.headless) return;
-  cInput.keys = {};
-  cInput.mouseDown = false;
-  cInput.joyAimActive = false;
+  resetCombatInput();
   combatLog(`${winner === 'P' ? 'VICTORY' : 'DEFEAT'} — ${reason}`);
   if (winner === 'P' && state.G?.stats) state.G.stats.battlesWon++;
   if (combat.kind === 'NAVAL') finishNaval();
@@ -1055,18 +1054,14 @@ export function endRealTimeCombat(winner, reason) {
 export function finishNaval() {
   const combat = state.combat;
   const G = state.G;
-  if (typeof document !== 'undefined') {
-    const endBtn = document.getElementById('btnEndCombat');
-    const autoBtn = document.getElementById('btnAutoResolve');
-    if (endBtn) endBtn.style.display = '';
-    if (autoBtn) autoBtn.style.display = 'none';
-  }
+  if (!combat || !G) return;
+  uiHooks.onCombatEnd(combat);
   const pf = G.fleets[combat.player.id];
   const ef = G.fleets[combat.enemy.id];
   if (pf) {
     pf.ships = combat.units.filter(u => u.side === 'P' && u.hp > 0 && !u.reinforcement).map(u => {
-      u.ship.hp = Math.max(1, Math.round(u.hp));
-      u.ship.shields = Math.max(0, Math.round(u.shields));
+      u.ship.hp = Math.max(1, Math.round(safeNum(u.hp, 1)));
+      u.ship.shields = Math.max(0, Math.round(safeNum(u.shields, 0)));
       applyVeterancyPromotion(u.ship);
       return u.ship;
     });
@@ -1077,37 +1072,34 @@ export function finishNaval() {
       delete G.fleets[ef.id];
     } else {
       ef.ships = combat.units.filter(u => u.side === 'E' && u.hp > 0 && !u.reinforcement).map(u => {
-        u.ship.hp = Math.max(1, Math.round(u.hp));
-        u.ship.shields = Math.max(0, Math.round(u.shields));
+        u.ship.hp = Math.max(1, Math.round(safeNum(u.hp, 1)));
+        u.ship.shields = Math.max(0, Math.round(safeNum(u.shields, 0)));
         return u.ship;
       });
       if (!ef.ships.length) delete G.fleets[ef.id];
     }
   }
-  Object.keys(G.fleets).forEach(id => {
-    if (!G.fleets[id].ships || G.fleets[id].ships.length === 0) delete G.fleets[id];
-  });
+  pruneEmptyForces(G);
   log(combat.winner === 'P' ? `Naval victory! (${combat.endReason})` : `Naval defeat. (${combat.endReason})`);
   if (state.enemyTurnPaused) {
     finishEnemyTurn();
+  } else {
+    saveCampaign();
+    uiHooks.render();
   }
 }
 
 export function finishGround() {
   const combat = state.combat;
   const G = state.G;
-  if (typeof document !== 'undefined') {
-    const endBtn = document.getElementById('btnEndCombat');
-    const autoBtn = document.getElementById('btnAutoResolve');
-    if (endBtn) endBtn.style.display = '';
-    if (autoBtn) autoBtn.style.display = 'none';
-  }
+  if (!combat || !G) return;
+  uiHooks.onCombatEnd(combat);
   const planet = combat.planet;
   const atk = planet.armies[combat.attackerArmy.id] || combat.attackerArmy;
   const sec = combat.defenderSector;
 
   atk.regs = combat.units.filter(u => u.side === 'P' && u.hp > 0 && !u.reinforcement).map(u => {
-    u.reg.hp = Math.max(1, Math.round(u.hp));
+    u.reg.hp = Math.max(1, Math.round(safeNum(u.hp, 1)));
     applyVeterancyPromotion(u.reg);
     return u.reg;
   });
@@ -1140,7 +1132,7 @@ export function finishGround() {
     }
     if (combat.defenderArmy) {
       combat.defenderArmy.regs = combat.units.filter(u => u.side === 'E' && u.hp > 0 && !u.reinforcement).map(u => {
-        u.reg.hp = Math.max(1, Math.round(u.hp));
+        u.reg.hp = Math.max(1, Math.round(safeNum(u.hp, 1)));
         return u.reg;
       });
       if (!combat.defenderArmy.regs.length) {
@@ -1150,13 +1142,8 @@ export function finishGround() {
     }
     log(`Assault on ${sec.name} failed.`);
   }
-  Object.keys(planet.armies).forEach(id => {
-    if (!planet.armies[id].regs || planet.armies[id].regs.length === 0) {
-      const s = planet.sectors.find(secItem => secItem.armyId === id);
-      if (s) s.armyId = null;
-      delete planet.armies[id];
-    }
-  });
+  pruneEmptyForces(G);
+  saveCampaign();
   uiHooks.render();
 }
 

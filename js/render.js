@@ -1,7 +1,10 @@
 // ============================================================================
 // CANVAS RENDERING (GALAXY, PLANET, DOCTRINE, COMBAT SPRITES) & SIDE INSPECTOR
 // ============================================================================
-import { state, cInput, clamp, log } from './state.js';
+import {
+  state, cInput, resetCombatInput, clamp, log,
+  registerStateUiHooks, loadPrefs, savePrefs
+} from './state.js';
 import {
   SHIP_TYPES, REG_TYPES, SECTOR_TYPES, BUILDING_TYPES, DOCTRINES,
   PLANET_THEMES, ARENA_W, ARENA_H
@@ -19,7 +22,7 @@ import {
   createCampaign, unlockDoctrine, repairFleet, repairArmy, assignFleetCommander,
   assignArmyCommander, mergePlayerFleets, moveFleet, moveArmy, buildShip,
   toggleBlockade, bombard, dropForces, embarkForces, buildSectorStructure,
-  recruit, endGalacticTurn, registerStrategyHooks
+  recruit, endGalacticTurn, registerStrategyHooks, loadCampaign, saveCampaign
 } from './strategy.js';
 import {
   combatCamTransform, getUnitActiveInfo, startNavalCombat, startGroundCombat,
@@ -2892,23 +2895,92 @@ export function render() {
   renderSide();
 }
 
+function syncViewTabs(view) {
+  if (typeof document === 'undefined') return;
+  document.querySelectorAll('#viewTabs button').forEach(b => {
+    const active = b.dataset.view === view;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-selected', String(active));
+  });
+}
+
+function syncTurnHeader() {
+  if (typeof document === 'undefined' || !state.G) return;
+  const lbl = document.getElementById('turnLabel');
+  if (lbl) {
+    lbl.textContent = `CYCLE ${String(state.G.turn).padStart(2, '0')} // ${playerFactionCfg().name.toUpperCase()}`;
+  }
+}
+
+function syncMenuDismissButton() {
+  if (typeof document === 'undefined') return;
+  const dismissBtn = document.getElementById('btnDismissMenu');
+  if (dismissBtn) {
+    const hasCampaign = Boolean(state.G);
+    dismissBtn.disabled = !hasCampaign;
+    dismissBtn.style.display = hasCampaign ? '' : 'none';
+  }
+}
+
+function resetCombatVfxState() {
+  combatVfx.ref = null;
+  combatVfx.lastTime = 0;
+  combatVfx.lastFloatCount = 0;
+  combatVfx.unitSnap.clear();
+  combatVfx.objSnap.clear();
+  combatVfx.tracers.length = 0;
+  combatVfx.shockwaves.length = 0;
+  combatVfx.ticks.length = 0;
+  battleBgCache.key = '';
+  battleBgCache.canvas = null;
+}
+
+export function teardownCombatOverlay(targetView = null) {
+  clearLongPress();
+  resetCombatInput();
+  const wasGround = state.combat && state.combat.kind === 'GROUND';
+  state.combat = null;
+  resetCombatVfxState();
+
+  if (typeof document !== 'undefined') {
+    const combatEl = document.getElementById('combat');
+    if (combatEl) combatEl.classList.remove('show');
+    const touchEl = document.getElementById('combatTouch');
+    if (touchEl) touchEl.classList.remove('active');
+    const rosterEl = document.getElementById('combatRoster');
+    if (rosterEl) rosterEl.innerHTML = '';
+    const moveKnob = document.getElementById('cJoyMoveKnob');
+    const aimKnob = document.getElementById('cJoyAimKnob');
+    if (moveKnob) moveKnob.style.transform = 'translate(-50%, -50%)';
+    if (aimKnob) aimKnob.style.transform = 'translate(-50%, -50%)';
+  }
+
+  state.view = targetView || (wasGround ? 'PLANET' : 'GALAXY');
+  syncViewTabs(state.view);
+}
+
 export function startCampaign(quick = false, faction = 'SOLAR_VANGUARD') {
+  teardownCombatOverlay('GALAXY');
   if (typeof document !== 'undefined') {
     const menu = document.getElementById('menu');
     if (menu) menu.classList.remove('show');
   }
   state.G = createCampaign(quick, faction);
+  state.enemyTurnPaused = false;
+  state.turnInProgress = false;
+  state.lastCompletedTurn = 0;
+  state.hoverNode = null;
+  state.jumpTrails = [];
   refreshSystemIntel();
   refreshIncome();
   state.view = 'GALAXY';
   state.selected = null;
   state.selectedUnitIds.clear();
   state.logLines = [];
-  if (typeof document !== 'undefined') {
-    document.querySelectorAll('#viewTabs button').forEach(b => b.classList.toggle('active', b.dataset.view === 'GALAXY'));
-    const lbl = document.getElementById('turnLabel');
-    if (lbl) lbl.textContent = `CYCLE ${String(state.G.turn).padStart(2, '0')} // ${playerFactionCfg().name.toUpperCase()}`;
-  }
+  syncViewTabs('GALAXY');
+  syncTurnHeader();
+  syncMenuDismissButton();
+  saveCampaign();
   log(quick
     ? 'Quick Skirmish initialized. Sector intel unlocked and vanguard fleets reinforced.'
     : 'Campaign initialized. Expand from Helios and Aurelia to capture enemy citadels.');
@@ -2919,6 +2991,8 @@ export function startCampaign(quick = false, faction = 'SOLAR_VANGUARD') {
 // ============================================================================
 // UI BOOTSTRAP, INPUT BINDINGS & MAIN LOOP
 // ============================================================================
+let appInitialized = false;
+let rafId = null;
 let cLongPressTimer = null;
 let cLongPressInterval = null;
 let cLongPressState = null;
@@ -2976,12 +3050,48 @@ function bindCombatJoystick(padEl, knobEl, isAim) {
   padEl.addEventListener('pointercancel', reset);
 }
 
+function renderCombatRosterDom(combat) {
+  if (typeof document === 'undefined' || !combat || combat.headless) return;
+  const roster = document.getElementById('combatRoster');
+  if (!roster) return;
+  roster.innerHTML = '';
+  const allies = combat.units.filter(u => u.side === 'P');
+  allies.forEach((u, idx) => {
+    const chip = document.createElement('button');
+    const dead = u.hp <= 0 || u.fled;
+    chip.className = 'unit-chip' + (u.id === combat.activeId ? ' active' : '') + (dead ? ' dead' : '');
+    chip.disabled = dead;
+    const ref = combat.kind === 'NAVAL' ? u.ship : u.reg;
+    const name = ref?.name || 'Unit';
+    const vRank = ref?.vetRank || 0;
+    const vTag = vRank >= 2 ? ' <span style="color:#fbbf24">★★</span>' : vRank === 1 ? ' <span style="color:#38bdf8">★</span>' : '';
+    const pct = Math.max(0, Math.min(100, Math.round((u.hp / Math.max(1, u.maxHp)) * 100)));
+    chip.innerHTML = `<span>[${idx + 1}] ${name}${vTag}</span><span class="unit-chip-hp"><div style="width:${pct}%"></div></span>`;
+    chip.onclick = () => hotSwapUnit(u.id);
+    roster.appendChild(chip);
+  });
+}
+
+function resizeCombatCanvasDom() {
+  if (typeof document === 'undefined') return;
+  const cCanvas = document.getElementById('combatCanvas');
+  if (!cCanvas || !cCanvas.parentElement) return;
+  cCanvas.width = Math.max(1, cCanvas.clientWidth || cCanvas.parentElement.clientWidth || 920);
+  cCanvas.height = Math.max(1, cCanvas.clientHeight || (cCanvas.parentElement.clientHeight - 120) || 600);
+}
+
+function getCombatViewportSizeDom() {
+  if (typeof document === 'undefined') return { w: 920, h: 600 };
+  const cCanvas = document.getElementById('combatCanvas');
+  if (!cCanvas) return { w: 920, h: 600 };
+  return { w: cCanvas.width || cCanvas.clientWidth || 920, h: cCanvas.height || cCanvas.clientHeight || 600 };
+}
+
 export function initApp() {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
-  registerCombatHooks({ render });
-  registerStrategyHooks({ render, startNavalCombat, startGroundCombat });
 
   window.startCampaign = startCampaign;
+  window.teardownCombat = teardownCombatOverlay;
   window.runHeadless = runHeadless;
   window.runBalanceTests = runBalanceTests;
   window.unlockDoctrine = unlockDoctrine;
@@ -2993,6 +3103,73 @@ export function initApp() {
   window.hasDoctrine = hasDoctrine;
   window.fleetRepairCost = fleetRepairCost;
   window.armyRepairCost = armyRepairCost;
+
+  if (appInitialized) return;
+  appInitialized = true;
+
+  registerStateUiHooks({
+    onLog: (_msg, lines) => {
+      const el = document.getElementById('log');
+      if (!el) return;
+      el.innerHTML = '';
+      for (const line of lines) {
+        const div = document.createElement('div');
+        div.textContent = line;
+        el.appendChild(div);
+      }
+    },
+    onToast: msg => {
+      const toast = document.getElementById('cycleToast');
+      if (!toast) return;
+      toast.textContent = msg;
+      toast.classList.add('show');
+      clearTimeout(toast._timer);
+      toast._timer = setTimeout(() => toast.classList.remove('show'), 2200);
+    }
+  });
+
+  registerCombatHooks({
+    render,
+    onCombatLog: msg => {
+      const infoEl = document.getElementById('combatInfo');
+      if (infoEl) infoEl.textContent = msg;
+    },
+    onRenderRoster: renderCombatRosterDom,
+    onOpenOverlay: (title, sub) => {
+      const combatEl = document.getElementById('combat');
+      if (combatEl) combatEl.classList.add('show');
+      const titleEl = document.getElementById('combatTitle');
+      if (titleEl) titleEl.textContent = title;
+      const subEl = document.getElementById('combatSub');
+      if (subEl) subEl.textContent = sub;
+      const endBtn = document.getElementById('btnEndCombat');
+      if (endBtn) endBtn.style.display = 'none';
+      const autoBtn = document.getElementById('btnAutoResolve');
+      if (autoBtn) autoBtn.style.display = '';
+      const touchEl = document.getElementById('combatTouch');
+      if (touchEl) touchEl.classList.add('active');
+    },
+    onCombatEnd: () => {
+      const endBtn = document.getElementById('btnEndCombat');
+      const autoBtn = document.getElementById('btnAutoResolve');
+      if (endBtn) endBtn.style.display = '';
+      if (autoBtn) autoBtn.style.display = 'none';
+    },
+    onResizeCanvas: resizeCombatCanvasDom,
+    getViewportSize: getCombatViewportSizeDom
+  });
+
+  registerStrategyHooks({
+    render,
+    startNavalCombat,
+    startGroundCombat,
+    onViewChange: view => syncViewTabs(view),
+    onTurnChange: () => syncTurnHeader()
+  });
+
+  // Restore namespaced audio preference cleanly
+  const prefs = loadPrefs();
+  sfx.muted = Boolean(prefs.muted);
 
   const mapCanvas = document.getElementById('map');
   const cCanvas = document.getElementById('combatCanvas');
@@ -3192,8 +3369,10 @@ export function initApp() {
 
   const btnMute = document.getElementById('btnCombatMute');
   if (btnMute) {
+    btnMute.textContent = `SFX: ${sfx.muted ? 'OFF' : 'ON'}`;
     btnMute.onclick = e => {
       sfx.muted = !sfx.muted;
+      savePrefs({ muted: sfx.muted });
       e.currentTarget.textContent = `SFX: ${sfx.muted ? 'OFF' : 'ON'}`;
     };
   }
@@ -3205,23 +3384,16 @@ export function initApp() {
   if (btnEndCombat) {
     btnEndCombat.onclick = () => {
       sfx.init();
-      cInput.keys = {};
-      const wasGround = state.combat && state.combat.kind === 'GROUND';
-      document.getElementById('combat').classList.remove('show');
-      const touchEl = document.getElementById('combatTouch');
-      if (touchEl) touchEl.classList.remove('active');
-      state.combat = null;
-      state.view = wasGround ? 'PLANET' : 'GALAXY';
-      document.querySelectorAll('#viewTabs button').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));
+      teardownCombatOverlay();
       render();
     };
   }
 
   document.querySelectorAll('#viewTabs button').forEach(btn => {
     btn.onclick = () => {
-      if (!state.G) return;
+      if (!state.G || state.combat) return;
       state.view = btn.dataset.view;
-      document.querySelectorAll('#viewTabs button').forEach(b => b.classList.toggle('active', b === btn));
+      syncViewTabs(state.view);
       state.selected = null;
       render();
     };
@@ -3233,13 +3405,43 @@ export function initApp() {
   const btnNew = document.getElementById('btnNew');
   if (btnNew) {
     btnNew.onclick = () => {
-      document.getElementById('menu').classList.add('show');
+      syncMenuDismissButton();
+      const menu = document.getElementById('menu');
+      if (menu) menu.classList.add('show');
     };
   }
 
+  // Hydrate validated/migrated campaign on reload so Return to Sector works cleanly
+  const restored = loadCampaign();
+  if (restored) {
+    state.G = restored;
+    state.enemyTurnPaused = false;
+    state.turnInProgress = false;
+    state.lastCompletedTurn = Math.max(0, restored.turn - 1);
+    refreshSystemIntel();
+    refreshIncome();
+    syncViewTabs('GALAXY');
+    syncTurnHeader();
+    log(`Restored saved campaign (Cycle ${String(restored.turn).padStart(2, '0')} // ${playerFactionCfg().name}).`);
+    render();
+  }
+  syncMenuDismissButton();
+
+  // WebView lifecycle safety: flush save on backgrounding & clear stuck inputs on blur
+  const flushOnHide = () => {
+    clearLongPress();
+    resetCombatInput();
+    if (state.G && !state.combat) saveCampaign();
+  };
+  window.addEventListener('blur', () => { clearLongPress(); resetCombatInput(); });
+  window.addEventListener('pagehide', flushOnHide);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushOnHide();
+  });
+
   let lastTs = 0;
   function tick(ts) {
-    const dt = lastTs ? Math.min(0.05, (ts - lastTs) * 0.001) : 0.016;
+    const dt = lastTs ? Math.min(0.05, Math.max(0, (ts - lastTs) * 0.001)) : 0.016;
     lastTs = ts;
     state.animTime = ts * 0.001;
     if (state.jumpTrails.length) {
@@ -3252,7 +3454,7 @@ export function initApp() {
     } else {
       renderMap();
     }
-    requestAnimationFrame(tick);
+    rafId = requestAnimationFrame(tick);
   }
 
   window.addEventListener('resize', () => {
@@ -3264,7 +3466,14 @@ export function initApp() {
   });
 
   resizeMap();
-  requestAnimationFrame(tick);
+  if (rafId !== null) cancelAnimationFrame(rafId);
+  rafId = requestAnimationFrame(tick);
+}
+
+// Expose window.startCampaign immediately so inline modal onclick buttons never race DOMContentLoaded
+if (typeof window !== 'undefined') {
+  window.startCampaign = startCampaign;
+  window.teardownCombat = teardownCombatOverlay;
 }
 
 if (typeof document !== 'undefined') {

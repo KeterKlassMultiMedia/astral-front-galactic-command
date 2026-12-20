@@ -1,5 +1,5 @@
 // ============================================================================
-// PROCEDURAL WEB AUDIO SYNTHESIZER (FACTION-WEIGHTED SFX)
+// PROCEDURAL WEB AUDIO SYNTHESIZER (FACTION-WEIGHTED SFX, WEBVIEW-SAFE)
 // ============================================================================
 import { clamp } from './state.js';
 
@@ -8,26 +8,36 @@ export const sfx = {
   muted: false,
   init() {
     if (typeof window === 'undefined') return;
-    if (!this.ctx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) this.ctx = new AC();
+    try {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (AC) this.ctx = new AC();
+      }
+      if (this.ctx && this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+        this.ctx.resume().catch(() => {});
+      }
+    } catch (_) {
+      this.ctx = null;
     }
-    if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
   },
   _tone(type, f0, f1, dur, vol, delay = 0) {
     if (!this.ctx || this.muted) return;
-    const t0 = this.ctx.currentTime + delay;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(Math.max(20, f0), t0);
-    if (f1 && f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
-    gain.gain.setValueAtTime(Math.max(0.0001, vol), t0);
-    gain.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
-    osc.connect(gain);
-    gain.connect(this.ctx.destination);
-    osc.start(t0);
-    osc.stop(t0 + dur + 0.01);
+    try {
+      const t0 = this.ctx.currentTime + delay;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(20, f0), t0);
+      if (f1 && f1 !== f0) osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
+      gain.gain.setValueAtTime(Math.max(0.0001, vol), t0);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.01);
+    } catch (_) {
+      // Ignore WebView audio scheduling failures so gameplay never blocks
+    }
   },
   play(kind, vol = 0.8, side = null) {
     if (this.muted) return;
