@@ -29,13 +29,118 @@ import {
   runBalanceTests
 } from './combat.js';
 
+// Deterministic starfield & foreground twinkle layers (generated once, zero per-tick noise)
+function makeDetRand(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+const _starRng = makeDetRand(0xA57A1F);
 const STARS = Array.from({ length: 160 }, () => ({
-  x: Math.random(),
-  y: Math.random(),
-  r: Math.random() * 1.4 + 0.3,
-  a: Math.random() * 0.6 + 0.2,
-  speed: Math.random() * 0.8 + 0.2
+  x: _starRng(),
+  y: _starRng(),
+  r: _starRng() * 1.45 + 0.35,
+  a: _starRng() * 0.58 + 0.22,
+  speed: _starRng() * 0.9 + 0.25,
+  tint: _starRng()
 }));
+
+const TWINKLE_STARS = Array.from({ length: 28 }, (_, i) => ({
+  x: _starRng(),
+  y: _starRng(),
+  r: _starRng() * 1.5 + 0.8,
+  phase: i * 1.37 + _starRng() * 6.28,
+  speed: 1.4 + _starRng() * 1.8,
+  color: i % 3 === 0 ? '#bae6fd' : i % 5 === 0 ? '#fde68a' : '#f8fafc'
+}));
+
+const MAX_DPR = 2;
+const MAX_RENDER_PARTICLES = 120;
+const MAX_RENDER_TRACERS = 40;
+const MAX_RENDER_SHOCKWAVES = 18;
+const MAX_RENDER_TICKS = 24;
+
+function getCanvasDpr() {
+  if (typeof window === 'undefined') return 1;
+  return clamp(window.devicePixelRatio || 1, 1, MAX_DPR);
+}
+
+function createOffscreenCanvas(w, h) {
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(w));
+  c.height = Math.max(1, Math.round(h));
+  const ctx = typeof c.getContext === 'function' ? c.getContext('2d') : null;
+  if (!ctx) return null;
+  return { canvas: c, ctx };
+}
+
+const mapCanvasState = { cssW: 0, cssH: 0, dpr: 1, parX: 0, parY: 0 };
+const mapBgCache = { key: '', canvas: null, pad: 28 };
+const planetSphereCache = { key: '', canvas: null, size: 0 };
+const battleBgCache = { key: '', canvas: null, scale: 1 };
+
+const combatVfx = {
+  ref: null,
+  lastTime: 0,
+  lastFloatCount: 0,
+  unitSnap: new Map(),
+  objSnap: new Map(),
+  tracers: [],
+  shockwaves: [],
+  ticks: []
+};
+
+const FACTION_PALETTE = {
+  P: {
+    main: '#38bdf8',
+    bright: '#bae6fd',
+    deep: '#0c4a6e',
+    halo: 'rgba(56, 189, 248, 0.24)',
+    lane: 'rgba(56, 189, 248, 0.42)',
+    pillBg: 'rgba(4, 15, 34, 0.92)'
+  },
+  E: {
+    main: '#fb7185',
+    bright: '#fecdd3',
+    deep: '#881337',
+    halo: 'rgba(251, 113, 133, 0.24)',
+    lane: 'rgba(251, 113, 133, 0.36)',
+    pillBg: 'rgba(28, 7, 18, 0.92)'
+  },
+  C: {
+    main: '#fbbf24',
+    bright: '#fef3c7',
+    deep: '#78350f',
+    halo: 'rgba(251, 191, 36, 0.28)',
+    lane: 'rgba(251, 191, 36, 0.46)',
+    pillBg: 'rgba(28, 19, 6, 0.92)'
+  },
+  N: {
+    main: '#94a3b8',
+    bright: '#e2e8f0',
+    deep: '#334155',
+    halo: 'rgba(148, 163, 184, 0.16)',
+    lane: 'rgba(148, 163, 184, 0.22)',
+    pillBg: 'rgba(10, 17, 34, 0.9)'
+  },
+  UNKNOWN: {
+    main: '#475569',
+    bright: '#94a3b8',
+    deep: '#1e293b',
+    halo: 'rgba(71, 85, 105, 0.15)',
+    lane: 'rgba(100, 116, 139, 0.18)',
+    pillBg: 'rgba(8, 13, 26, 0.88)'
+  }
+};
+
+function getOwnerPalette(owner, intel = 'VISIBLE') {
+  if (intel === 'UNKNOWN') return FACTION_PALETTE.UNKNOWN;
+  return FACTION_PALETTE[owner] || FACTION_PALETTE.N;
+}
 
 // ============================================================================
 // SCI-FI UNIT SPRITES
@@ -116,10 +221,19 @@ function spriteArmorPanel(ctx, pts, fill, edge) {
 export function drawNavalSprite(ctx, u) {
   const f = spriteFaction(u.side), r = u.radius, type = u.ship?.type || 'CORVETTE';
   ctx.save();
-  ctx.shadowColor = f.glow;
-  ctx.shadowBlur = 11;
+  // Lightweight layered thruster bloom (no per-frame shadowBlur)
   ctx.fillStyle = f.glow;
-  ctx.globalAlpha = 0.72;
+  ctx.globalAlpha = 0.22;
+  for (const yy of [-r * 0.34, r * 0.34]) {
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.68, yy - r * 0.2);
+    ctx.lineTo(-r * 1.62, yy - r * 0.3);
+    ctx.lineTo(-r * 1.62, yy + r * 0.3);
+    ctx.lineTo(-r * 0.68, yy + r * 0.2);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.globalAlpha = 0.78;
   for (const yy of [-r * 0.34, r * 0.34]) {
     ctx.beginPath();
     ctx.moveTo(-r * 0.72, yy - r * 0.12);
@@ -130,7 +244,6 @@ export function drawNavalSprite(ctx, u) {
     ctx.fill();
   }
   ctx.globalAlpha = 1;
-  ctx.shadowBlur = 0;
 
   if (type === 'CARRIER') {
     spritePolygon(ctx, [[-r * 1.12, -r * 0.52], [-r * 0.48, -r * 0.9], [r * 0.88, -r * 0.72], [r * 1.25, 0], [r * 0.88, r * 0.72], [-r * 0.48, r * 0.9], [-r * 1.12, r * 0.52]], f.dark);
@@ -217,13 +330,15 @@ export function drawNavalSprite(ctx, u) {
   for (let i = 0; i < 3; i++) ctx.fillRect(r * 0.78 + i * r * 0.055, -r * 0.055, r * 0.028, r * 0.11);
   ctx.restore();
 
-  ctx.shadowColor = f.glow;
-  ctx.shadowBlur = 7;
   ctx.fillStyle = f.glow;
+  ctx.globalAlpha = 0.28;
+  ctx.beginPath();
+  ctx.ellipse(r * 0.24, 0, r * 0.27, r * 0.18, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
   ctx.beginPath();
   ctx.ellipse(r * 0.24, 0, r * 0.19, r * 0.12, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.shadowBlur = 0;
   ctx.strokeStyle = 'rgba(220,245,255,.58)';
   ctx.lineWidth = 0.8;
   ctx.beginPath();
@@ -242,8 +357,12 @@ export function drawGroundSprite(ctx, u) {
   ctx.beginPath();
   ctx.ellipse(0, r * 0.62, r * 0.95, r * 0.34, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.shadowColor = f.glow;
-  ctx.shadowBlur = 6;
+  ctx.fillStyle = f.glow;
+  ctx.globalAlpha = 0.12;
+  ctx.beginPath();
+  ctx.arc(0, 0, r * 0.85, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
 
   if (type === 'MECH') {
     spritePolygon(ctx, [[-r * 0.48, -r * 0.5], [0, -r * 0.78], [r * 0.48, -r * 0.5], [r * 0.38, r * 0.2], [r * 0.2, r * 0.42], [-r * 0.2, r * 0.42], [-r * 0.38, r * 0.2]], f.hull);
@@ -321,7 +440,7 @@ export function drawGroundSprite(ctx, u) {
     ctx.fillStyle = f.glow;
     ctx.fillRect(-r * 0.48, r * 0.02, r * 0.12, r * 0.28);
   }
-  ctx.shadowBlur = 0;
+
 
   ctx.save();
   if (type === 'MECH') {
@@ -369,16 +488,38 @@ export function drawGroundSprite(ctx, u) {
   ctx.restore();
 }
 
-export function drawBattlefieldAtmosphere(c, battle) {
+function paintStaticBattlefieldBase(c, battle) {
   const naval = battle.kind === 'NAVAL';
   const seedOffset = (battle.layoutSeed || 0) * 0.000173;
-  const hash = (n) => { const v = Math.sin(n * 127.1 + 311.7 + seedOffset) * 43758.5453; return v - Math.floor(v); };
+  const hash = n => {
+    const v = Math.sin(n * 127.1 + 311.7 + seedOffset) * 43758.5453;
+    return v - Math.floor(v);
+  };
+
   c.save();
+  c.fillStyle = naval ? 'rgba(6, 12, 26, 0.96)' : (battle.theme ? battle.theme.fill : 'rgba(14, 24, 38, 0.96)');
+  c.fillRect(0, 0, ARENA_W, ARENA_H);
+
+  // Subtle tactical grid (baked into offscreen cache)
+  c.strokeStyle = 'rgba(56, 189, 248, 0.065)';
+  c.lineWidth = 1;
+  c.beginPath();
+  for (let gx = 0; gx <= ARENA_W; gx += 70) {
+    c.moveTo(gx, 0);
+    c.lineTo(gx, ARENA_H);
+  }
+  for (let gy = 0; gy <= ARENA_H; gy += 70) {
+    c.moveTo(0, gy);
+    c.lineTo(ARENA_W, gy);
+  }
+  c.stroke();
+
   if (naval) {
     const clouds = [
-      [420, 330, 430, 'rgba(23,75,135,0.17)'],
-      [1420, 760, 520, 'rgba(91,35,112,0.13)'],
-      [2350, 380, 470, 'rgba(20,104,125,0.14)']
+      [420, 330, 440, 'rgba(23, 84, 152, 0.22)'],
+      [1420, 760, 540, 'rgba(91, 35, 118, 0.16)'],
+      [2350, 380, 480, 'rgba(20, 114, 138, 0.18)'],
+      [1260, 260, 360, 'rgba(56, 189, 248, 0.09)']
     ];
     for (const [x, y, r, col] of clouds) {
       const g = c.createRadialGradient(x, y, 10, x, y, r);
@@ -391,14 +532,18 @@ export function drawBattlefieldAtmosphere(c, battle) {
       const x = hash(i + 11) * ARENA_W, y = hash(i + 701) * ARENA_H;
       const r = 0.45 + hash(i + 1401) * 1.45;
       c.globalAlpha = 0.22 + hash(i + 1901) * 0.58;
-      c.fillStyle = i % 9 === 0 ? '#8bdcff' : '#dbeafe';
+      c.fillStyle = i % 9 === 0 ? '#8bdcff' : i % 17 === 0 ? '#fde68a' : '#dbeafe';
       c.beginPath();
       c.arc(x, y, r, 0, Math.PI * 2);
       c.fill();
-      if (i % 31 === 0) { c.globalAlpha = 0.18; c.fillRect(x - 7, y, 14, 1); c.fillRect(x, y - 7, 1, 14); }
+      if (i % 31 === 0) {
+        c.globalAlpha = 0.18;
+        c.fillRect(x - 7, y, 14, 1);
+        c.fillRect(x, y - 7, 1, 14);
+      }
     }
     c.globalAlpha = 1;
-    c.strokeStyle = 'rgba(104,157,197,0.12)';
+    c.strokeStyle = 'rgba(104, 157, 197, 0.13)';
     c.lineWidth = 2;
     c.setLineDash([18, 24]);
     c.beginPath();
@@ -406,7 +551,9 @@ export function drawBattlefieldAtmosphere(c, battle) {
     c.stroke();
     c.setLineDash([]);
     for (let i = 0; i < 7; i++) {
-      const x = 180 + hash(i + 2400) * (ARENA_W - 360), y = 90 + hash(i + 2500) * (ARENA_H - 180), a = hash(i + 2600) * Math.PI;
+      const x = 180 + hash(i + 2400) * (ARENA_W - 360);
+      const y = 90 + hash(i + 2500) * (ARENA_H - 180);
+      const a = hash(i + 2600) * Math.PI;
       c.save();
       c.translate(x, y);
       c.rotate(a);
@@ -502,8 +649,8 @@ export function drawBattlefieldAtmosphere(c, battle) {
       c.strokeStyle = accent;
       c.lineWidth = 2;
       for (let i = 0; i < 20; i++) {
-        const x = hash(i + 5700) * ARENA_W, y = hash(i + 5800) * ARENA_H, w = 28 + hash(i + 5900) * 70, h = 16 + hash(i + 6000) * 35;
-        c.strokeRect(x, y, w, h);
+        const x = hash(i + 5700) * ARENA_W, y = hash(i + 5800) * ARENA_H, rw = 28 + hash(i + 5900) * 70, rh = 16 + hash(i + 6000) * 35;
+        c.strokeRect(x, y, rw, rh);
       }
     } else if (biome === 'VOLCANIC') {
       c.globalAlpha = 0.22;
@@ -523,12 +670,12 @@ export function drawBattlefieldAtmosphere(c, battle) {
       c.strokeStyle = accent;
       c.lineWidth = 1.6;
       for (let i = 0; i < 28; i++) {
-        const x = hash(i + 6300) * ARENA_W, y = hash(i + 6400) * ARENA_H, h = 8 + hash(i + 6500) * 23;
+        const x = hash(i + 6300) * ARENA_W, y = hash(i + 6400) * ARENA_H, ch = 8 + hash(i + 6500) * 23;
         c.beginPath();
-        c.moveTo(x - h * 0.35, y);
-        c.lineTo(x, y - h);
-        c.lineTo(x + h * 0.35, y);
-        c.lineTo(x, y + h * 0.6);
+        c.moveTo(x - ch * 0.35, y);
+        c.lineTo(x, y - ch);
+        c.lineTo(x + ch * 0.35, y);
+        c.lineTo(x, y + ch * 0.6);
         c.closePath();
         c.stroke();
       }
@@ -551,23 +698,8 @@ export function drawBattlefieldAtmosphere(c, battle) {
     }
     c.globalAlpha = 1;
 
+    // Bake static decorations into cached arena layer
     for (const d of (battle.decorations || [])) {
-      if (d.hazardous) {
-        const pulse = 0.5 + 0.5 * Math.sin((battle.elapsed || 0) * 3.2 + d.x * 0.013);
-        c.save();
-        c.globalAlpha = 0.12 + pulse * 0.12;
-        c.strokeStyle = d.kind === 'LAVA_VENT' ? '#ff6538' : d.kind === 'CRYSTAL' ? '#d69aff' : '#ffb36b';
-        c.lineWidth = 2;
-        c.beginPath();
-        c.arc(d.x, d.y, d.hazardRadius * (0.88 + pulse * 0.12), 0, Math.PI * 2);
-        c.stroke();
-        c.globalAlpha = 0.045 + pulse * 0.035;
-        c.fillStyle = c.strokeStyle;
-        c.beginPath();
-        c.arc(d.x, d.y, d.hazardRadius, 0, Math.PI * 2);
-        c.fill();
-        c.restore();
-      }
       c.save();
       c.translate(d.x, d.y);
       c.rotate(d.angle || 0);
@@ -651,56 +783,289 @@ export function drawBattlefieldAtmosphere(c, battle) {
   c.restore();
 }
 
+function getBattleBgCache(battle) {
+  const key = `${battle.kind}|${battle.layoutSeed || 0}|${battle.theme?.biome || ''}|${(battle.decorations || []).length}`;
+  if (battleBgCache.key === key && battleBgCache.canvas) return battleBgCache;
+  // Cap offscreen arena resolution at 0.5x on high-res arenas for low Android WebView VRAM overhead
+  const scale = ARENA_W > 1800 ? 0.5 : 1;
+  const off = createOffscreenCanvas(ARENA_W * scale, ARENA_H * scale);
+  if (!off) return null;
+  off.ctx.scale(scale, scale);
+  paintStaticBattlefieldBase(off.ctx, battle);
+  battleBgCache.key = key;
+  battleBgCache.canvas = off.canvas;
+  battleBgCache.scale = scale;
+  return battleBgCache;
+}
+
+export function drawBattlefieldAtmosphere(c, battle) {
+  const cached = getBattleBgCache(battle);
+  if (cached && cached.canvas) {
+    c.drawImage(cached.canvas, 0, 0, ARENA_W, ARENA_H);
+  } else {
+    paintStaticBattlefieldBase(c, battle);
+  }
+
+  // Only draw animated hazard rings per frame (zero procedural noise regeneration)
+  if (battle.kind !== 'NAVAL' && battle.decorations && battle.decorations.length) {
+    for (const d of battle.decorations) {
+      if (!d.hazardous) continue;
+      const pulse = 0.5 + 0.5 * Math.sin((battle.elapsed || state.animTime) * 3.2 + d.x * 0.013);
+      const col = d.kind === 'LAVA_VENT' ? '#ff6538' : d.kind === 'CRYSTAL' ? '#d69aff' : '#ffb36b';
+      c.save();
+      c.globalAlpha = 0.14 + pulse * 0.14;
+      c.strokeStyle = col;
+      c.lineWidth = 2;
+      c.beginPath();
+      c.arc(d.x, d.y, d.hazardRadius * (0.88 + pulse * 0.12), 0, Math.PI * 2);
+      c.stroke();
+      c.globalAlpha = 0.045 + pulse * 0.035;
+      c.fillStyle = col;
+      c.beginPath();
+      c.arc(d.x, d.y, d.hazardRadius, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    }
+  }
+}
+
+// ============================================================================
+// CAPPED RENDER-SIDE COMBAT JUICE (TRACERS, HIT-FLASH, SHOCKWAVES, TICKS)
+// ============================================================================
+function pushCapped(arr, item, maxLen) {
+  if (arr.length >= maxLen) arr.shift();
+  arr.push(item);
+}
+
+function updateCombatVfx(combat) {
+  const now = state.animTime || 0;
+  if (combatVfx.ref !== combat) {
+    combatVfx.ref = combat;
+    combatVfx.lastTime = now;
+    combatVfx.lastFloatCount = (combat.floatTexts || []).length;
+    combatVfx.unitSnap.clear();
+    combatVfx.objSnap.clear();
+    combatVfx.tracers.length = 0;
+    combatVfx.shockwaves.length = 0;
+    combatVfx.ticks.length = 0;
+    for (const u of combat.units) {
+      combatVfx.unitSnap.set(u.id, {
+        hp: u.hp,
+        shields: u.shields || 0,
+        muzzle: u.muzzleFlash || 0,
+        hitFlash: 0,
+        hitShield: false
+      });
+    }
+    for (const obj of combat.objectives) {
+      combatVfx.objSnap.set(obj.name, {
+        owner: obj.owner,
+        bucket: Math.trunc((obj.prog || 0) / 25)
+      });
+    }
+    return;
+  }
+
+  const dt = clamp(now - combatVfx.lastTime, 0, 0.05);
+  combatVfx.lastTime = now;
+  const simFloatCount = (combat.floatTexts || []).length;
+  const simAddedFloat = simFloatCount > combatVfx.lastFloatCount;
+  combatVfx.lastFloatCount = simFloatCount;
+
+  // Step existing capped VFX arrays
+  for (let i = combatVfx.tracers.length - 1; i >= 0; i--) {
+    combatVfx.tracers[i].life -= dt;
+    if (combatVfx.tracers[i].life <= 0) combatVfx.tracers.splice(i, 1);
+  }
+  for (let i = combatVfx.shockwaves.length - 1; i >= 0; i--) {
+    const sw = combatVfx.shockwaves[i];
+    sw.life -= dt;
+    sw.r += sw.grow * dt;
+    if (sw.life <= 0) combatVfx.shockwaves.splice(i, 1);
+  }
+  for (let i = combatVfx.ticks.length - 1; i >= 0; i--) {
+    const tk = combatVfx.ticks[i];
+    tk.life -= dt;
+    tk.y -= 24 * dt;
+    if (tk.life <= 0) combatVfx.ticks.splice(i, 1);
+  }
+
+  // Diff units for muzzle tracers, hit-flash frames, damage ticks, and destruction shockwaves
+  for (const u of combat.units) {
+    let snap = combatVfx.unitSnap.get(u.id);
+    if (!snap) {
+      snap = { hp: u.hp, shields: u.shields || 0, muzzle: u.muzzleFlash || 0, hitFlash: 0, hitShield: false };
+      combatVfx.unitSnap.set(u.id, snap);
+    }
+    snap.hitFlash = Math.max(0, snap.hitFlash - dt);
+
+    // Muzzle flash spike -> short-lived directional beam/tracer ray
+    const mNow = u.muzzleFlash || 0;
+    if (mNow > snap.muzzle + 0.025 && u.hp > 0 && !u.fled) {
+      const len = combat.kind === 'NAVAL' ? Math.min(u.range * 0.48, 175) : Math.min(u.range * 0.44, 130);
+      const sx = u.x + Math.cos(u.aim) * (u.radius * 0.9);
+      const sy = u.y + Math.sin(u.aim) * (u.radius * 0.9);
+      pushCapped(combatVfx.tracers, {
+        x1: sx,
+        y1: sy,
+        x2: sx + Math.cos(u.aim) * len,
+        y2: sy + Math.sin(u.aim) * len,
+        color: u.side === 'P' ? '#7dd3fc' : '#fda4af',
+        life: 0.11,
+        maxLife: 0.11
+      }, MAX_RENDER_TRACERS);
+    }
+    snap.muzzle = mNow;
+
+    // Damage diff -> crisp hit-flash + floating damage tick (only if simulation didn't already emit one)
+    const shdNow = u.shields || 0;
+    const shdLoss = Math.max(0, snap.shields - shdNow);
+    const hpLoss = Math.max(0, snap.hp - u.hp);
+    const totalLoss = shdLoss + hpLoss;
+    if (totalLoss >= 1) {
+      snap.hitFlash = 0.13;
+      snap.hitShield = shdLoss > hpLoss;
+      if (!simAddedFloat) {
+        pushCapped(combatVfx.ticks, {
+          x: u.x + ((u.id.charCodeAt(0) % 7) - 3) * 2.5,
+          y: u.y - u.radius - 10,
+          text: `-${Math.round(totalLoss)}`,
+          color: snap.hitShield ? '#7dd3fc' : (u.side === 'P' ? '#fda4af' : '#fde68a'),
+          size: totalLoss >= 18 ? 13 : 11,
+          life: 0.68,
+          maxLife: 0.68
+        }, MAX_RENDER_TICKS);
+      }
+    }
+
+    // Unit destroyed -> crisp radial shockwave
+    if (snap.hp > 0 && u.hp <= 0) {
+      pushCapped(combatVfx.shockwaves, {
+        x: u.x,
+        y: u.y,
+        r: u.radius * 0.6,
+        grow: 150,
+        color: u.side === 'P' ? '#38bdf8' : '#fb7185',
+        life: 0.42,
+        maxLife: 0.42
+      }, MAX_RENDER_SHOCKWAVES);
+    }
+
+    snap.hp = u.hp;
+    snap.shields = shdNow;
+  }
+
+  // Diff objectives for capture milestone ticks & ownership flip shockwaves
+  for (const obj of combat.objectives) {
+    let os = combatVfx.objSnap.get(obj.name);
+    const curBucket = Math.trunc((obj.prog || 0) / 25);
+    if (!os) {
+      os = { owner: obj.owner, bucket: curBucket };
+      combatVfx.objSnap.set(obj.name, os);
+    }
+    if (obj.owner !== os.owner) {
+      const col = obj.owner === 'P' ? '#38bdf8' : obj.owner === 'E' ? '#fb7185' : '#fbbf24';
+      pushCapped(combatVfx.shockwaves, {
+        x: obj.x,
+        y: obj.y,
+        r: obj.r * 0.45,
+        grow: 165,
+        color: col,
+        life: 0.55,
+        maxLife: 0.55
+      }, MAX_RENDER_SHOCKWAVES);
+      pushCapped(combatVfx.ticks, {
+        x: obj.x,
+        y: obj.y - obj.r - 18,
+        text: obj.owner === 'P' ? 'CAPTURED' : obj.owner === 'E' ? 'LOST' : 'CONTESTED',
+        color: col,
+        size: 12,
+        life: 1.0,
+        maxLife: 1.0
+      }, MAX_RENDER_TICKS);
+      os.owner = obj.owner;
+    } else if (curBucket !== os.bucket && curBucket !== 0) {
+      const pct = Math.min(100, Math.abs(curBucket) * 25);
+      pushCapped(combatVfx.ticks, {
+        x: obj.x,
+        y: obj.y - obj.r - 12,
+        text: `${curBucket > 0 ? '+' : '-'}${pct}% CAP`,
+        color: curBucket > 0 ? '#7dd3fc' : '#fda4af',
+        size: 10,
+        life: 0.72,
+        maxLife: 0.72
+      }, MAX_RENDER_TICKS);
+      os.bucket = curBucket;
+    }
+  }
+}
+
 export function drawCombat(longPressState = null) {
   const combat = state.combat;
   if (!combat) return;
   const cCanvas = document.getElementById('combatCanvas');
+  if (!cCanvas) return;
+  if (cCanvas.width === 0 || cCanvas.height === 0) resizeCombatCanvas();
   const cCtx = cCanvas.getContext('2d');
+  cCtx.setTransform(1, 0, 0, 1, 0, 0);
+
+  updateCombatVfx(combat);
+
   const cam = combatCamTransform();
   const { w, h, zoom, cx, cy } = cam;
 
   cCtx.fillStyle = combat.kind === 'NAVAL' ? '#02050e' : '#080e1a';
   cCtx.fillRect(0, 0, w, h);
 
+  // Subtle parallax star drift behind naval combat arena (cached STARS, zero noise regen)
+  if (combat.kind === 'NAVAL') {
+    cCtx.save();
+    for (let i = 0; i < TWINKLE_STARS.length; i++) {
+      const s = TWINKLE_STARS[i];
+      const sx = ((s.x * w - cx * 0.08) % w + w) % w;
+      const sy = ((s.y * h - cy * 0.08) % h + h) % h;
+      cCtx.globalAlpha = 0.25 + 0.35 * Math.sin(state.animTime * s.speed + s.phase);
+      cCtx.fillStyle = s.color;
+      cCtx.fillRect(sx, sy, s.r, s.r);
+    }
+    cCtx.restore();
+  }
+
   cCtx.save();
   cCtx.translate(w / 2, h / 2);
   cCtx.scale(zoom, zoom);
   cCtx.translate(-cx, -cy);
 
-  cCtx.fillStyle = combat.kind === 'NAVAL' ? 'rgba(6, 12, 26, 0.85)' : (combat.theme ? combat.theme.fill : 'rgba(14, 24, 38, 0.9)');
-  cCtx.fillRect(0, 0, ARENA_W, ARENA_H);
-  cCtx.strokeStyle = 'rgba(56, 189, 248, 0.07)';
-  cCtx.lineWidth = 1;
-  for (let gx = 0; gx <= ARENA_W; gx += 70) {
-    cCtx.beginPath();
-    cCtx.moveTo(gx, 0);
-    cCtx.lineTo(gx, ARENA_H);
-    cCtx.stroke();
-  }
-  for (let gy = 0; gy <= ARENA_H; gy += 70) {
-    cCtx.beginPath();
-    cCtx.moveTo(0, gy);
-    cCtx.lineTo(ARENA_W, gy);
-    cCtx.stroke();
-  }
   drawBattlefieldAtmosphere(cCtx, combat);
-  cCtx.strokeStyle = combat.kind === 'GROUND' ? (combat.theme?.stroke || 'rgba(56, 189, 248, 0.4)') : 'rgba(56, 189, 248, 0.4)';
+  cCtx.strokeStyle = combat.kind === 'GROUND' ? (combat.theme?.stroke || 'rgba(56, 189, 248, 0.45)') : 'rgba(56, 189, 248, 0.45)';
   cCtx.lineWidth = 3;
   cCtx.strokeRect(0, 0, ARENA_W, ARENA_H);
 
+  // Objectives with subtle pulse ring when contested/capturing
   for (const obj of combat.objectives) {
     const col = obj.owner === 'P' ? '#38bdf8' : obj.owner === 'E' ? '#fb7185' : '#fbbf24';
+    const pct = Math.abs(obj.prog) / 100;
+    const isContested = obj.owner === 'N' || (pct > 0.02 && pct < 0.99);
     cCtx.save();
     cCtx.beginPath();
     cCtx.arc(obj.x, obj.y, obj.r, 0, Math.PI * 2);
-    cCtx.fillStyle = obj.owner === 'P' ? 'rgba(56,189,248,0.12)' : obj.owner === 'E' ? 'rgba(251,113,133,0.12)' : 'rgba(251,191,36,0.10)';
+    cCtx.fillStyle = obj.owner === 'P' ? 'rgba(56,189,248,0.13)' : obj.owner === 'E' ? 'rgba(251,113,133,0.13)' : 'rgba(251,191,36,0.11)';
     cCtx.fill();
+    if (isContested) {
+      const pulse = 0.5 + 0.5 * Math.sin(state.animTime * 4.2 + obj.x * 0.01);
+      cCtx.beginPath();
+      cCtx.arc(obj.x, obj.y, obj.r + 5 + pulse * 5, 0, Math.PI * 2);
+      cCtx.strokeStyle = col;
+      cCtx.globalAlpha = 0.32 - pulse * 0.16;
+      cCtx.lineWidth = 1.6;
+      cCtx.stroke();
+      cCtx.globalAlpha = 1;
+    }
     cCtx.strokeStyle = col;
     cCtx.lineWidth = 2;
     cCtx.setLineDash([8, 6]);
     cCtx.stroke();
     cCtx.setLineDash([]);
-    const pct = Math.abs(obj.prog) / 100;
     if (pct > 0.02) {
       cCtx.beginPath();
       cCtx.arc(obj.x, obj.y, obj.r - 6, -Math.PI / 2, -Math.PI / 2 + pct * Math.PI * 2);
@@ -749,10 +1114,11 @@ export function drawCombat(longPressState = null) {
       cCtx.rotate(o.angle || 0);
       if (o.ttl != null) {
         const pulse = 0.55 + 0.35 * Math.sin(state.animTime * 8);
-        cCtx.shadowColor = '#38bdf8';
-        cCtx.shadowBlur = 12;
-        cCtx.fillStyle = `rgba(56, 189, 248, ${(0.18 + pulse * 0.14).toFixed(2)})`;
-        cCtx.strokeStyle = '#38bdf8';
+        // Layered energy field rim (zero shadowBlur)
+        cCtx.fillStyle = `rgba(56, 189, 248, ${(0.12 + pulse * 0.08).toFixed(2)})`;
+        cCtx.fillRect(-o.r - 4, -o.r * 0.65 - 4, (o.r + 4) * 2, (o.r * 0.65 + 4) * 2);
+        cCtx.fillStyle = `rgba(56, 189, 248, ${(0.22 + pulse * 0.14).toFixed(2)})`;
+        cCtx.strokeStyle = '#7dd3fc';
         cCtx.lineWidth = 2.2;
         cCtx.fillRect(-o.r, -o.r * 0.65, o.r * 2, o.r * 1.3);
         cCtx.strokeRect(-o.r, -o.r * 0.65, o.r * 2, o.r * 1.3);
@@ -811,24 +1177,63 @@ export function drawCombat(longPressState = null) {
     cCtx.restore();
   }
 
+  // Short-lived beam / tracer lines (capped)
+  if (combatVfx.tracers.length) {
+    cCtx.save();
+    cCtx.lineCap = 'round';
+    for (const tr of combatVfx.tracers) {
+      const t = clamp(tr.life / tr.maxLife, 0, 1);
+      cCtx.globalAlpha = t * 0.34;
+      cCtx.strokeStyle = tr.color;
+      cCtx.lineWidth = 4.2;
+      cCtx.beginPath();
+      cCtx.moveTo(tr.x1, tr.y1);
+      cCtx.lineTo(tr.x2, tr.y2);
+      cCtx.stroke();
+
+      cCtx.globalAlpha = t * 0.82;
+      cCtx.strokeStyle = '#ffffff';
+      cCtx.lineWidth = 1.3;
+      cCtx.beginPath();
+      cCtx.moveTo(tr.x1, tr.y1);
+      cCtx.lineTo(tr.x2, tr.y2);
+      cCtx.stroke();
+    }
+    cCtx.restore();
+  }
+
+  // Projectiles with crisp tracer tails & layered core glow (zero shadowBlur)
   for (const p of combat.projectiles) {
     cCtx.save();
     if (p.trail && p.trail.length > 1) {
+      cCtx.lineCap = 'round';
       cCtx.strokeStyle = p.color;
-      cCtx.globalAlpha = 0.22;
-      cCtx.lineWidth = p.splash ? 7 : 3;
+      cCtx.globalAlpha = 0.28;
+      cCtx.lineWidth = p.splash ? 7.5 : 3.6;
       cCtx.beginPath();
       cCtx.moveTo(p.trail[0].x, p.trail[0].y);
       for (let ti = 1; ti < p.trail.length; ti++) cCtx.lineTo(p.trail[ti].x, p.trail[ti].y);
       cCtx.lineTo(p.x, p.y);
       cCtx.stroke();
+
+      cCtx.strokeStyle = '#ffffff';
+      cCtx.globalAlpha = 0.45;
+      cCtx.lineWidth = p.splash ? 2.2 : 1.1;
+      cCtx.beginPath();
+      cCtx.moveTo(p.trail[p.trail.length - 1].x, p.trail[p.trail.length - 1].y);
+      cCtx.lineTo(p.x, p.y);
+      cCtx.stroke();
     }
+    cCtx.globalAlpha = 1;
     cCtx.translate(p.x, p.y);
     cCtx.rotate(Math.atan2(p.vy, p.vx));
-    cCtx.shadowColor = p.color;
-    cCtx.shadowBlur = p.splash ? 19 : 12;
     if (p.weapon === 'cannon' || p.splash > 0) {
       cCtx.fillStyle = p.color;
+      cCtx.globalAlpha = 0.28;
+      cCtx.beginPath();
+      cCtx.ellipse(0, 0, 14, 7.5, 0, 0, Math.PI * 2);
+      cCtx.fill();
+      cCtx.globalAlpha = 1;
       cCtx.beginPath();
       cCtx.moveTo(9, 0);
       cCtx.lineTo(-5, -4);
@@ -840,21 +1245,33 @@ export function drawCombat(longPressState = null) {
       cCtx.fillRect(-3, -1.2, 9, 2.4);
     } else if (p.weapon === 'plasma') {
       cCtx.fillStyle = p.color;
+      cCtx.globalAlpha = 0.28;
+      cCtx.beginPath();
+      cCtx.ellipse(1, 0, 13, 7.5, 0, 0, Math.PI * 2);
+      cCtx.fill();
+      cCtx.globalAlpha = 1;
       cCtx.beginPath();
       cCtx.ellipse(1, 0, 9, 4.5, 0, 0, Math.PI * 2);
       cCtx.fill();
       cCtx.fillStyle = '#fff';
       cCtx.beginPath();
-      cCtx.arc(3, 0, 2, 0, Math.PI * 2);
+      cCtx.arc(3, 0, 2.2, 0, Math.PI * 2);
       cCtx.fill();
     } else {
       cCtx.strokeStyle = p.color;
-      cCtx.lineWidth = 3.2;
+      cCtx.globalAlpha = 0.3;
+      cCtx.lineWidth = 6.5;
+      cCtx.beginPath();
+      cCtx.moveTo(-18, 0);
+      cCtx.lineTo(9, 0);
+      cCtx.stroke();
+      cCtx.globalAlpha = 1;
+      cCtx.lineWidth = 3.0;
       cCtx.beginPath();
       cCtx.moveTo(-17, 0);
       cCtx.lineTo(8, 0);
       cCtx.stroke();
-      cCtx.strokeStyle = 'rgba(255,255,255,.9)';
+      cCtx.strokeStyle = 'rgba(255,255,255,.94)';
       cCtx.lineWidth = 1.2;
       cCtx.beginPath();
       cCtx.moveTo(-8, 0);
@@ -862,19 +1279,52 @@ export function drawCombat(longPressState = null) {
       cCtx.stroke();
     }
     cCtx.restore();
-                     }
-    for (const sw of (combat.shockwaves || [])) {
+  }
+
+  // Radial shockwaves (simulation + render-side, strictly capped, zero shadowBlur)
+  const simShockwaves = combat.shockwaves || [];
+  const swStart = Math.max(0, simShockwaves.length - MAX_RENDER_SHOCKWAVES);
+  for (let i = swStart; i < simShockwaves.length; i++) {
+    const sw = simShockwaves[i];
+    const t = clamp(sw.life / sw.maxLife, 0, 1);
     cCtx.save();
-    cCtx.globalAlpha = clamp(sw.life / sw.maxLife, 0, 1) * 0.72;
     cCtx.strokeStyle = sw.color;
-    cCtx.lineWidth = 3;
-    cCtx.shadowColor = sw.color;
-    cCtx.shadowBlur = 12;
+    cCtx.globalAlpha = t * 0.26;
+    cCtx.lineWidth = 7;
+    cCtx.beginPath();
+    cCtx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
+    cCtx.stroke();
+    cCtx.globalAlpha = t * 0.78;
+    cCtx.lineWidth = 2.4;
+    cCtx.beginPath();
+    cCtx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
+    cCtx.stroke();
+    if (sw.r > 12) {
+      cCtx.globalAlpha = t * 0.42;
+      cCtx.lineWidth = 1.2;
+      cCtx.beginPath();
+      cCtx.arc(sw.x, sw.y, sw.r * 0.68, 0, Math.PI * 2);
+      cCtx.stroke();
+    }
+    cCtx.restore();
+  }
+  for (const sw of combatVfx.shockwaves) {
+    const t = clamp(sw.life / sw.maxLife, 0, 1);
+    cCtx.save();
+    cCtx.strokeStyle = sw.color;
+    cCtx.globalAlpha = t * 0.24;
+    cCtx.lineWidth = 6;
+    cCtx.beginPath();
+    cCtx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
+    cCtx.stroke();
+    cCtx.globalAlpha = t * 0.8;
+    cCtx.lineWidth = 2;
     cCtx.beginPath();
     cCtx.arc(sw.x, sw.y, sw.r, 0, Math.PI * 2);
     cCtx.stroke();
     cCtx.restore();
   }
+
   for (const wr of (combat.wrecks || [])) {
     cCtx.save();
     cCtx.translate(wr.x, wr.y);
@@ -930,8 +1380,8 @@ export function drawCombat(longPressState = null) {
       const dOrd = Math.hypot(ord.targetX - u.x, ord.targetY - u.y);
       if (dOrd > 40) {
         cCtx.save();
-        cCtx.strokeStyle = ord.type === 'ADVANCE' ? 'rgba(251,113,133,0.45)' : 'rgba(56,189,248,0.45)';
-        cCtx.lineWidth = 1.5;
+        cCtx.strokeStyle = ord.type === 'ADVANCE' ? 'rgba(251,113,133,0.48)' : 'rgba(56,189,248,0.48)';
+        cCtx.lineWidth = 1.6;
         cCtx.setLineDash([5, 5]);
         cCtx.beginPath();
         cCtx.moveTo(u.x, u.y);
@@ -956,18 +1406,22 @@ export function drawCombat(longPressState = null) {
   for (const u of combat.units) {
     if (u.hp <= 0 || u.fled) continue;
     const isActive = u.id === combat.activeId;
+    const snap = combatVfx.unitSnap.get(u.id);
     cCtx.save();
     const movingBob = combat.kind === 'GROUND' && Math.hypot(u.vx || 0, u.vy || 0) > 12 ? Math.sin(state.animTime * 15 + u.x * 0.03) * 1.35 : 0;
     cCtx.translate(u.x, u.y + movingBob);
     const enginePulse = 0.72 + Math.sin(state.animTime * 13 + u.x * 0.01) * 0.22;
     if (combat.kind === 'NAVAL') {
       cCtx.save();
-      cCtx.globalAlpha = 0.24 * enginePulse;
+      cCtx.rotate(u.aim);
       cCtx.fillStyle = u.side === 'P' ? '#38bdf8' : '#fb7185';
-      cCtx.shadowColor = cCtx.fillStyle;
-      cCtx.shadowBlur = 15;
+      cCtx.globalAlpha = 0.14 * enginePulse;
       cCtx.beginPath();
-      cCtx.ellipse(-u.radius * 0.92, 0, u.radius * 0.9, u.radius * 0.24, 0, 0, Math.PI * 2);
+      cCtx.ellipse(-u.radius * 0.96, 0, u.radius * 1.12, u.radius * 0.36, 0, 0, Math.PI * 2);
+      cCtx.fill();
+      cCtx.globalAlpha = 0.28 * enginePulse;
+      cCtx.beginPath();
+      cCtx.ellipse(-u.radius * 0.92, 0, u.radius * 0.85, u.radius * 0.22, 0, 0, Math.PI * 2);
       cCtx.fill();
       cCtx.restore();
     }
@@ -978,8 +1432,14 @@ export function drawCombat(longPressState = null) {
       cCtx.lineWidth = 2.5;
       cCtx.stroke();
     } else if (isActive) {
+      const activePulse = 0.5 + 0.5 * Math.sin(state.animTime * 5);
       cCtx.beginPath();
-      cCtx.arc(0, 0, u.radius + 9, 0, Math.PI * 2);
+      cCtx.arc(0, 0, u.radius + 9 + activePulse * 2, 0, Math.PI * 2);
+      cCtx.strokeStyle = 'rgba(251, 191, 36, 0.35)';
+      cCtx.lineWidth = 1.5;
+      cCtx.stroke();
+      cCtx.beginPath();
+      cCtx.arc(0, 0, u.radius + 8, 0, Math.PI * 2);
       cCtx.strokeStyle = '#fbbf24';
       cCtx.lineWidth = 2;
       cCtx.stroke();
@@ -988,15 +1448,38 @@ export function drawCombat(longPressState = null) {
     if (u.recoil > 0) cCtx.translate(-u.recoil * (combat.kind === 'NAVAL' ? 2.2 : 1.5), 0);
     if (combat.kind === 'NAVAL') drawNavalSprite(cCtx, u);
     else drawGroundSprite(cCtx, u);
+
+    // Hit-flash frame overlay (crisp 2-4 frame flash without blur)
+    const flashAlpha = snap && snap.hitFlash > 0 ? clamp(snap.hitFlash / 0.13, 0, 1) : 0;
+    if (flashAlpha > 0) {
+      cCtx.save();
+      cCtx.globalAlpha = flashAlpha * 0.52;
+      cCtx.fillStyle = snap.hitShield ? '#7dd3fc' : '#ffffff';
+      cCtx.beginPath();
+      cCtx.arc(0, 0, u.radius * 0.95, 0, Math.PI * 2);
+      cCtx.fill();
+      cCtx.globalAlpha = flashAlpha * 0.85;
+      cCtx.strokeStyle = snap.hitShield ? '#bae6fd' : '#fff7d6';
+      cCtx.lineWidth = 2.2;
+      cCtx.beginPath();
+      cCtx.arc(0, 0, u.radius + 3, 0, Math.PI * 2);
+      cCtx.stroke();
+      cCtx.restore();
+    }
+
     if (u.muzzleFlash > 0) {
       cCtx.save();
-      cCtx.globalAlpha = clamp(u.muzzleFlash / 0.095, 0, 1);
+      const mf = clamp(u.muzzleFlash / 0.095, 0, 1);
+      cCtx.globalAlpha = mf * 0.35;
+      cCtx.fillStyle = u.side === 'P' ? '#38bdf8' : '#fb7185';
+      cCtx.beginPath();
+      cCtx.ellipse(u.radius * 1.15, 0, u.radius * 0.55, 7, 0, 0, Math.PI * 2);
+      cCtx.fill();
+      cCtx.globalAlpha = mf;
       cCtx.fillStyle = '#fff7cc';
-      cCtx.shadowColor = u.side === 'P' ? '#38bdf8' : '#fb7185';
-      cCtx.shadowBlur = 18;
       cCtx.beginPath();
       cCtx.moveTo(u.radius * 0.8, -4);
-      cCtx.lineTo(u.radius * 1.55, 0);
+      cCtx.lineTo(u.radius * 1.6, 0);
       cCtx.lineTo(u.radius * 0.8, 4);
       cCtx.closePath();
       cCtx.fill();
@@ -1013,14 +1496,15 @@ export function drawCombat(longPressState = null) {
       cCtx.restore();
     }
     cCtx.restore();
-       const hpPct = u.hp / u.maxHp;
+
+    const hpPct = clamp(u.hp / u.maxHp, 0, 1);
     cCtx.fillStyle = '#0f172a';
     cCtx.fillRect(u.x - 18, u.y + u.radius + 6, 36, 4);
     cCtx.fillStyle = hpPct > 0.5 ? '#34d399' : hpPct > 0.25 ? '#fbbf24' : '#fb7185';
     cCtx.fillRect(u.x - 18, u.y + u.radius + 6, 36 * hpPct, 4);
     if (u.maxShields > 0 && u.shields > 0) {
       cCtx.fillStyle = '#38bdf8';
-      cCtx.fillRect(u.x - 18, u.y + u.radius + 11, 36 * (u.shields / u.maxShields), 2.5);
+      cCtx.fillRect(u.x - 18, u.y + u.radius + 11, 36 * clamp(u.shields / u.maxShields, 0, 1), 2.5);
     }
     if (u.routing) {
       cCtx.fillStyle = '#fde047';
@@ -1037,7 +1521,11 @@ export function drawCombat(longPressState = null) {
     }
   }
 
-  for (const pt of combat.particles) {
+  // Strictly capped particle rendering
+  const pLen = combat.particles.length;
+  const pStart = Math.max(0, pLen - MAX_RENDER_PARTICLES);
+  for (let i = pStart; i < pLen; i++) {
+    const pt = combat.particles[i];
     cCtx.save();
     cCtx.globalAlpha = clamp(pt.life / pt.maxLife, 0, 1);
     cCtx.fillStyle = pt.color;
@@ -1055,7 +1543,11 @@ export function drawCombat(longPressState = null) {
     cCtx.restore();
   }
 
-  for (const ft of (combat.floatTexts || [])) {
+  // Floating damage & capture ticks (simulation + render-side, strictly capped)
+  const simFloats = combat.floatTexts || [];
+  const ftStart = Math.max(0, simFloats.length - MAX_RENDER_TICKS);
+  for (let i = ftStart; i < simFloats.length; i++) {
+    const ft = simFloats[i];
     cCtx.save();
     cCtx.globalAlpha = clamp(ft.life / ft.maxLife, 0, 1);
     cCtx.font = `800 ${ft.size || 12}px ui-monospace, monospace`;
@@ -1065,6 +1557,18 @@ export function drawCombat(longPressState = null) {
     cCtx.strokeText(ft.text, ft.x, ft.y);
     cCtx.fillStyle = ft.color;
     cCtx.fillText(ft.text, ft.x, ft.y);
+    cCtx.restore();
+  }
+  for (const tk of combatVfx.ticks) {
+    cCtx.save();
+    cCtx.globalAlpha = clamp(tk.life / tk.maxLife, 0, 1);
+    cCtx.font = `800 ${tk.size || 11}px ui-monospace, monospace`;
+    cCtx.textAlign = 'center';
+    cCtx.lineWidth = 3;
+    cCtx.strokeStyle = 'rgba(2, 6, 23, 0.92)';
+    cCtx.strokeText(tk.text, tk.x, tk.y);
+    cCtx.fillStyle = tk.color;
+    cCtx.fillText(tk.text, tk.x, tk.y);
     cCtx.restore();
   }
 
@@ -1141,7 +1645,7 @@ export function drawCombat(longPressState = null) {
   cCtx.restore();
 
   if (combat.winner) {
-    cCtx.fillStyle = 'rgba(2, 6, 23, 0.65)';
+    cCtx.fillStyle = 'rgba(2, 6, 23, 0.68)';
     cCtx.fillRect(0, h * 0.36, w, 110);
     cCtx.strokeStyle = combat.winner === 'P' ? '#38bdf8' : '#fb7185';
     cCtx.lineWidth = 2;
@@ -1155,6 +1659,7 @@ export function drawCombat(longPressState = null) {
     cCtx.fillText(combat.endReason, w / 2, h * 0.36 + 78);
   }
 
+  // Keep #cAbilityName, #cAbilityState, and #cAbilityFill updates intact
   const activeUnit = combat.units.find(u => u.id === combat.activeId && u.hp > 0 && !u.fled);
   const cBtn = document.getElementById('cBtnDash');
   if (activeUnit) {
@@ -1185,52 +1690,195 @@ export function drawCombat(longPressState = null) {
 }
 
 // ============================================================================
-// MAP RENDERING (GALAXY + PLANET)
+// MAP RENDERING (HiDPI, CACHED NEBULA/STARFIELD PARALLAX, GALAXY & PLANET)
 // ============================================================================
+function ensureMapBgCache(w, h, dpr) {
+  const pad = mapBgCache.pad;
+  const key = `${Math.round(w)}|${Math.round(h)}|${dpr}`;
+  if (mapBgCache.key === key && mapBgCache.canvas) return mapBgCache.canvas;
+
+  const fullW = w + pad * 2;
+  const fullH = h + pad * 2;
+  const off = createOffscreenCanvas(fullW * dpr, fullH * dpr);
+  if (!off) return null;
+
+  const ctx = off.ctx;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // Base deep-space backdrop
+  const bgGrad = ctx.createRadialGradient(fullW * 0.32, fullH * 0.25, 20, fullW * 0.5, fullH * 0.5, Math.max(fullW, fullH) * 0.82);
+  bgGrad.addColorStop(0, '#0a1630');
+  bgGrad.addColorStop(0.55, '#040a1a');
+  bgGrad.addColorStop(1, '#02050e');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, fullW, fullH);
+
+  // Pre-rendered nebula clouds (zero per-frame gradient allocations)
+  const nebulae = [
+    [fullW * 0.22, fullH * 0.34, Math.max(fullW, fullH) * 0.34, 'rgba(30, 94, 168, 0.16)'],
+    [fullW * 0.76, fullH * 0.42, Math.max(fullW, fullH) * 0.32, 'rgba(136, 36, 86, 0.13)'],
+    [fullW * 0.52, fullH * 0.74, Math.max(fullW, fullH) * 0.28, 'rgba(18, 118, 140, 0.11)'],
+    [fullW * 0.50, fullH * 0.22, Math.max(fullW, fullH) * 0.24, 'rgba(245, 158, 11, 0.06)']
+  ];
+  for (const [nx, ny, nr, col] of nebulae) {
+    const ng = ctx.createRadialGradient(nx, ny, 8, nx, ny, nr);
+    ng.addColorStop(0, col);
+    ng.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = ng;
+    ctx.fillRect(nx - nr, ny - nr, nr * 2, nr * 2);
+  }
+
+  // Subtle tactical coordinate grid (baked once)
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.045)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  const step = 48;
+  for (let x = step; x < fullW; x += step) {
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, fullH);
+  }
+  for (let y = step; y < fullH; y += step) {
+    ctx.moveTo(0, y);
+    ctx.lineTo(fullW, y);
+  }
+  ctx.stroke();
+
+  // Cached deterministic starfield
+  for (const s of STARS) {
+    ctx.fillStyle = s.tint > 0.84 ? `rgba(186, 230, 253, ${s.a.toFixed(2)})`
+      : s.tint < 0.1 ? `rgba(253, 230, 138, ${(s.a * 0.9).toFixed(2)})`
+      : `rgba(226, 232, 240, ${s.a.toFixed(2)})`;
+    ctx.beginPath();
+    ctx.arc(s.x * fullW, s.y * fullH, s.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  mapBgCache.key = key;
+  mapBgCache.canvas = off.canvas;
+  return off.canvas;
+}
+
 export function resizeMap() {
   if (typeof document === 'undefined') return;
   const wrap = document.getElementById('mapWrap');
   const mapCanvas = document.getElementById('map');
   if (!wrap || !mapCanvas) return;
-  mapCanvas.width = wrap.clientWidth;
-  mapCanvas.height = wrap.clientHeight;
+  const cssW = Math.max(1, wrap.clientWidth || mapCanvas.clientWidth || 800);
+  const cssH = Math.max(1, wrap.clientHeight || mapCanvas.clientHeight || 600);
+  const dpr = getCanvasDpr();
+  mapCanvasState.cssW = cssW;
+  mapCanvasState.cssH = cssH;
+  mapCanvasState.dpr = dpr;
+  mapCanvas.width = Math.round(cssW * dpr);
+  mapCanvas.height = Math.round(cssH * dpr);
   renderMap();
 }
 
 export function drawStarfield(mapCtx, w, h) {
-  mapCtx.fillStyle = '#02050e';
-  mapCtx.fillRect(0, 0, w, h);
+  const dpr = mapCanvasState.dpr || 1;
+  const pad = mapBgCache.pad;
+  const bg = ensureMapBgCache(w, h, dpr);
 
-  mapCtx.strokeStyle = 'rgba(56, 189, 248, 0.04)';
-  mapCtx.lineWidth = 1;
-  const step = 48;
-  for (let x = step; x < w; x += step) {
-    mapCtx.beginPath(); mapCtx.moveTo(x, 0); mapCtx.lineTo(x, h); mapCtx.stroke();
+  // Gentle parallax drift + subtle focus shift toward selected system
+  let targetX = Math.sin(state.animTime * 0.14) * 10;
+  let targetY = Math.cos(state.animTime * 0.11) * 7;
+  if (state.G && state.view === 'GALAXY') {
+    const selSys = state.G.systems.find(s => s.id === state.G.selectedSystemId);
+    if (selSys) {
+      targetX += (50 - selSys.x) * 0.14;
+      targetY += (50 - selSys.y) * 0.12;
+    }
   }
-  for (let y = step; y < h; y += step) {
-    mapCtx.beginPath(); mapCtx.moveTo(0, y); mapCtx.lineTo(w, y); mapCtx.stroke();
+  mapCanvasState.parX += (clamp(targetX, -pad + 2, pad - 2) - mapCanvasState.parX) * 0.06;
+  mapCanvasState.parY += (clamp(targetY, -pad + 2, pad - 2) - mapCanvasState.parY) * 0.06;
+
+  if (bg) {
+    mapCtx.drawImage(bg, -pad + mapCanvasState.parX, -pad + mapCanvasState.parY, w + pad * 2, h + pad * 2);
+  } else {
+    mapCtx.fillStyle = '#02050e';
+    mapCtx.fillRect(0, 0, w, h);
   }
 
-  STARS.forEach(s => {
-    const twinkle = 0.65 + 0.35 * Math.sin(state.animTime * s.speed + s.x * 20);
-    mapCtx.fillStyle = `rgba(226, 232, 240, ${(s.a * twinkle).toFixed(2)})`;
+  // Lightweight foreground twinkle stars with 1.4x parallax depth
+  mapCtx.save();
+  for (let i = 0; i < TWINKLE_STARS.length; i++) {
+    const s = TWINKLE_STARS[i];
+    const tx = s.x * w + mapCanvasState.parX * 1.4;
+    const ty = s.y * h + mapCanvasState.parY * 1.4;
+    const tw = 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(state.animTime * s.speed + s.phase));
+    mapCtx.globalAlpha = tw * 0.75;
+    mapCtx.fillStyle = s.color;
     mapCtx.beginPath();
-    mapCtx.arc(s.x * w, s.y * h, s.r, 0, Math.PI * 2);
+    mapCtx.arc(tx, ty, s.r, 0, Math.PI * 2);
     mapCtx.fill();
-  });
+  }
+  mapCtx.restore();
 }
 
 export function renderMap() {
   if (typeof document === 'undefined') return;
   const mapCanvas = document.getElementById('map');
   if (!mapCanvas) return;
+  const wrap = document.getElementById('mapWrap');
+  const dpr = getCanvasDpr();
+  const cssW = Math.max(1, (wrap && wrap.clientWidth) || mapCanvasState.cssW || mapCanvas.width || 800);
+  const cssH = Math.max(1, (wrap && wrap.clientHeight) || mapCanvasState.cssH || mapCanvas.height || 600);
+  const targetW = Math.round(cssW * dpr);
+  const targetH = Math.round(cssH * dpr);
+  if (mapCanvas.width !== targetW || mapCanvas.height !== targetH || mapCanvasState.dpr !== dpr) {
+    mapCanvas.width = targetW;
+    mapCanvas.height = targetH;
+    mapCanvasState.cssW = cssW;
+    mapCanvasState.cssH = cssH;
+    mapCanvasState.dpr = dpr;
+  }
+
   const mapCtx = mapCanvas.getContext('2d');
-  const w = mapCanvas.width, h = mapCanvas.height;
-  drawStarfield(mapCtx, w, h);
+  mapCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawStarfield(mapCtx, cssW, cssH);
   if (!state.G) return;
 
-  if (state.view === 'GALAXY') drawGalaxy(mapCtx, w, h);
-  else drawPlanet(mapCtx, w, h);
+  if (state.view === 'GALAXY') drawGalaxy(mapCtx, cssW, cssH);
+  else drawPlanet(mapCtx, cssW, cssH);
+}
+
+// Helper: curved directional arc between two map coordinates
+function computeArcControl(x1, y1, x2, y2, bend = 0.16) {
+  const mx = (x1 + x2) * 0.5;
+  const my = (y1 + y2) * 0.5;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const offset = clamp(len * bend, 14, 42);
+  return { cx: mx + nx * offset, cy: my + ny * offset };
+}
+
+function quadPoint(x1, y1, cx, cy, x2, y2, t) {
+  const u = 1 - t;
+  return {
+    x: u * u * x1 + 2 * u * t * cx + t * t * x2,
+    y: u * u * y1 + 2 * u * t * cy + t * t * y2,
+    tx: 2 * u * (cx - x1) + 2 * t * (x2 - cx),
+    ty: 2 * u * (cy - y1) + 2 * t * (y2 - cy)
+  };
+}
+
+function drawReticleBrackets(ctx, x, y, r, color, rot = 0) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rot);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.6;
+  const span = 0.42;
+  for (let i = 0; i < 4; i++) {
+    const a = i * (Math.PI / 2) + Math.PI / 4;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, a - span, a + span);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 export function drawGalaxy(mapCtx, w, h) {
@@ -1240,111 +1888,375 @@ export function drawGalaxy(mapCtx, w, h) {
   const canJumpFrom = (activeFleet && activeFleet.owner === 'P' && !activeFleet.moved)
     ? G.systems.find(s => s.id === activeFleet.systemId)
     : null;
+  const tAnim = state.animTime || 0;
 
-  // lanes
+  // 1. Hyperspace & supply lanes with clear faction/frontline weights
   G.systems.forEach(sys => {
     sys.lanes.forEach(tid => {
       if (sys.id > tid) return;
       const t = G.systems.find(s => s.id === tid);
       if (!t) return;
+      const x1 = sys.x / 100 * w, y1 = sys.y / 100 * h;
+      const x2 = t.x / 100 * w, y2 = t.y / 100 * h;
       const reachable = canJumpFrom && ((canJumpFrom.id === sys.id && canJumpFrom.lanes.includes(t.id)) || (canJumpFrom.id === t.id && canJumpFrom.lanes.includes(sys.id)));
+      const bothVisible = sys.intel !== 'UNKNOWN' && t.intel !== 'UNKNOWN';
+      const friendlySupply = bothVisible && sys.owner === 'P' && t.owner === 'P';
+      const hostileSupply = bothVisible && sys.owner === 'E' && t.owner === 'E';
+      const frontline = bothVisible && (
+        (sys.owner === 'P' && (t.owner === 'E' || t.owner === 'C')) ||
+        (t.owner === 'P' && (sys.owner === 'E' || sys.owner === 'C'))
+      );
+
+      mapCtx.save();
       mapCtx.beginPath();
-      mapCtx.moveTo(sys.x / 100 * w, sys.y / 100 * h);
-      mapCtx.lineTo(t.x / 100 * w, t.y / 100 * h);
-      mapCtx.strokeStyle = reachable ? 'rgba(56, 189, 248, 0.7)' : 'rgba(148,163,184,0.22)';
-      mapCtx.lineWidth = reachable ? 2 : 1.25;
-      mapCtx.stroke();
+      mapCtx.moveTo(x1, y1);
+      mapCtx.lineTo(x2, y2);
+      if (reachable) {
+        mapCtx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+        mapCtx.lineWidth = 5.5;
+        mapCtx.stroke();
+        mapCtx.strokeStyle = 'rgba(125, 211, 252, 0.72)';
+        mapCtx.lineWidth = 2.0;
+        mapCtx.stroke();
+      } else if (friendlySupply) {
+        mapCtx.strokeStyle = FACTION_PALETTE.P.lane;
+        mapCtx.lineWidth = 2.1;
+        mapCtx.stroke();
+      } else if (frontline) {
+        mapCtx.setLineDash([7, 5]);
+        mapCtx.strokeStyle = FACTION_PALETTE.C.lane;
+        mapCtx.lineWidth = 1.9;
+        mapCtx.stroke();
+        mapCtx.setLineDash([]);
+      } else if (hostileSupply) {
+        mapCtx.strokeStyle = FACTION_PALETTE.E.lane;
+        mapCtx.lineWidth = 1.75;
+        mapCtx.stroke();
+      } else {
+        mapCtx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+        mapCtx.lineWidth = 1.1;
+        mapCtx.stroke();
+      }
+      mapCtx.restore();
     });
   });
 
-  // jump trails
+  // 2. Diegetic directional movement arcs & destination ghosts for ready player fleet
+  if (canJumpFrom) {
+    const sx = canJumpFrom.x / 100 * w;
+    const sy = canJumpFrom.y / 100 * h;
+    for (const tid of canJumpFrom.lanes) {
+      const target = G.systems.find(s => s.id === tid);
+      if (!target) continue;
+      const tx = target.x / 100 * w;
+      const ty = target.y / 100 * h;
+      const isHovered = state.hoverNode === target.id;
+      const hasEnemy = getFleetsAt(target.id).some(f => f.owner === 'E') || target.owner === 'E';
+      const arcCol = hasEnemy ? '#fbbf24' : '#7dd3fc';
+      const ctrl = computeArcControl(sx, sy, tx, ty, 0.15);
+
+      mapCtx.save();
+      mapCtx.beginPath();
+      mapCtx.moveTo(sx, sy);
+      mapCtx.quadraticCurveTo(ctrl.cx, ctrl.cy, tx, ty);
+      mapCtx.strokeStyle = isHovered ? arcCol : (hasEnemy ? 'rgba(251, 191, 36, 0.45)' : 'rgba(56, 189, 248, 0.45)');
+      mapCtx.lineWidth = isHovered ? 2.4 : 1.4;
+      mapCtx.setLineDash(isHovered ? [8, 5] : [4, 6]);
+      mapCtx.lineDashOffset = -(tAnim * (isHovered ? 38 : 20));
+      mapCtx.stroke();
+      mapCtx.setLineDash([]);
+
+      // Directional pulse chevron sliding along arc
+      const progress = (tAnim * (isHovered ? 0.85 : 0.45)) % 1;
+      const pt = quadPoint(sx, sy, ctrl.cx, ctrl.cy, tx, ty, progress);
+      const ang = Math.atan2(pt.ty, pt.tx);
+      mapCtx.translate(pt.x, pt.y);
+      mapCtx.rotate(ang);
+      mapCtx.fillStyle = arcCol;
+      mapCtx.globalAlpha = isHovered ? 0.95 : 0.65;
+      mapCtx.beginPath();
+      mapCtx.moveTo(6, 0);
+      mapCtx.lineTo(-4.5, -3.5);
+      mapCtx.lineTo(-2.5, 0);
+      mapCtx.lineTo(-4.5, 3.5);
+      mapCtx.closePath();
+      mapCtx.fill();
+      mapCtx.restore();
+
+      // Destination ghost ship silhouette + ETA/ENGAGE tag on hovered jump target
+      if (isHovered) {
+        const ghostY = ty - 28;
+        const ghostPulse = 0.62 + 0.25 * Math.sin(tAnim * 6);
+        mapCtx.save();
+        mapCtx.globalAlpha = ghostPulse;
+        mapCtx.strokeStyle = arcCol;
+        mapCtx.fillStyle = hasEnemy ? 'rgba(251, 191, 36, 0.16)' : 'rgba(56, 189, 248, 0.16)';
+        mapCtx.lineWidth = 1.4;
+        mapCtx.setLineDash([3, 2]);
+        mapCtx.beginPath();
+        mapCtx.moveTo(tx + 9, ghostY);
+        mapCtx.lineTo(tx - 6, ghostY - 5.5);
+        mapCtx.lineTo(tx - 3, ghostY);
+        mapCtx.lineTo(tx - 6, ghostY + 5.5);
+        mapCtx.closePath();
+        mapCtx.fill();
+        mapCtx.stroke();
+        mapCtx.setLineDash([]);
+
+        const ghostTxt = hasEnemy ? 'JUMP // ENGAGE' : 'JUMP // 1 CYCLE';
+        mapCtx.font = 'bold 9px ui-monospace, monospace';
+        const gtw = mapCtx.measureText(ghostTxt).width + 10;
+        mapCtx.fillStyle = 'rgba(2, 6, 23, 0.88)';
+        mapCtx.fillRect(tx - gtw / 2, ghostY - 21, gtw, 13);
+        mapCtx.strokeStyle = arcCol;
+        mapCtx.lineWidth = 1;
+        mapCtx.strokeRect(tx - gtw / 2, ghostY - 21, gtw, 13);
+        mapCtx.fillStyle = arcCol;
+        mapCtx.textAlign = 'center';
+        mapCtx.textBaseline = 'middle';
+        mapCtx.fillText(ghostTxt, tx, ghostY - 14.5);
+        mapCtx.restore();
+      }
+    }
+  }
+
+  // 3. Curved hyperspace jump wake trails
   if (state.jumpTrails.length) {
     state.jumpTrails.forEach(tr => {
+      const alpha = clamp(tr.life / tr.maxLife, 0, 1);
+      const x1 = tr.x1 / 100 * w, y1 = tr.y1 / 100 * h;
+      const x2 = tr.x2 / 100 * w, y2 = tr.y2 / 100 * h;
+      const ctrl = computeArcControl(x1, y1, x2, y2, 0.14);
       mapCtx.save();
-      mapCtx.globalAlpha = clamp(tr.life / tr.maxLife, 0, 1) * 0.8;
+      mapCtx.globalAlpha = alpha * 0.35;
       mapCtx.strokeStyle = tr.color || '#38bdf8';
-      mapCtx.lineWidth = 2.5;
+      mapCtx.lineWidth = 6;
       mapCtx.beginPath();
-      mapCtx.moveTo(tr.x1 / 100 * w, tr.y1 / 100 * h);
-      mapCtx.lineTo(tr.x2 / 100 * w, tr.y2 / 100 * h);
+      mapCtx.moveTo(x1, y1);
+      mapCtx.quadraticCurveTo(ctrl.cx, ctrl.cy, x2, y2);
+      mapCtx.stroke();
+
+      mapCtx.globalAlpha = alpha * 0.9;
+      mapCtx.strokeStyle = '#e0f2fe';
+      mapCtx.lineWidth = 2;
+      mapCtx.beginPath();
+      mapCtx.moveTo(x1, y1);
+      mapCtx.quadraticCurveTo(ctrl.cx, ctrl.cy, x2, y2);
       mapCtx.stroke();
       mapCtx.restore();
     });
   }
 
-  // systems
+  // 4. Star systems, pulse rings, and diegetic fleet markers with hull/strength pips
   G.systems.forEach(sys => {
     const cx = sys.x / 100 * w, cy = sys.y / 100 * h;
     const isSel = G.selectedSystemId === sys.id;
     const isHover = state.hoverNode === sys.id;
     const isJumpTarget = canJumpFrom && canJumpFrom.lanes.includes(sys.id);
+    const fleets = getFleetsAt(sys.id);
+    const hasMixedFleets = fleets.some(f => f.owner === 'P') && fleets.some(f => f.owner === 'E');
+    const isContested = sys.intel !== 'UNKNOWN' && (sys.owner === 'C' || hasMixedFleets || sys.planets.some(p => p.blockaded));
+    const pal = getOwnerPalette(sys.owner, sys.intel);
 
-    let col = '#64748b';
-    if (sys.intel === 'UNKNOWN') col = '#334155';
-    else if (sys.owner === 'P') col = '#38bdf8';
-    else if (sys.owner === 'E') col = '#fb7185';
-    else if (sys.owner === 'C') col = '#fbbf24';
+    // Subtle pulse rings on contested or jump-target systems (no shadowBlur)
+    if (isContested) {
+      const pWave = 0.5 + 0.5 * Math.sin(tAnim * 3.8 + sys.x * 0.1);
+      mapCtx.save();
+      mapCtx.beginPath();
+      mapCtx.arc(cx, cy, 18 + pWave * 8, 0, Math.PI * 2);
+      mapCtx.strokeStyle = FACTION_PALETTE.C.main;
+      mapCtx.globalAlpha = 0.48 - pWave * 0.32;
+      mapCtx.lineWidth = 1.8;
+      mapCtx.stroke();
+      mapCtx.restore();
+    }
 
     if (isJumpTarget) {
+      const jWave = 0.5 + 0.5 * Math.sin(tAnim * 4.5);
       mapCtx.beginPath();
-      mapCtx.arc(cx, cy, 21 + Math.sin(state.animTime * 4) * 2, 0, Math.PI * 2);
-      mapCtx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
-      mapCtx.lineWidth = 1.5;
+      mapCtx.arc(cx, cy, 20 + jWave * 3.5, 0, Math.PI * 2);
+      mapCtx.strokeStyle = isHover ? 'rgba(125, 211, 252, 0.92)' : 'rgba(56, 189, 248, 0.52)';
+      mapCtx.lineWidth = isHover ? 2.0 : 1.4;
       mapCtx.stroke();
     }
 
-    mapCtx.save();
+    // Layered non-blur star halo + crisp faction core
+    const baseR = isSel ? 14.5 : 11;
     if (sys.intel !== 'UNKNOWN') {
-      mapCtx.shadowColor = col;
-      mapCtx.shadowBlur = isSel ? 18 : 10;
-    }
-    mapCtx.beginPath();
-    mapCtx.arc(cx, cy, isSel ? 15 : 11, 0, Math.PI * 2);
-    mapCtx.fillStyle = col;
-    mapCtx.fill();
-    mapCtx.restore();
-
-    if (isSel || isHover) {
+      mapCtx.fillStyle = pal.halo;
       mapCtx.beginPath();
-      mapCtx.arc(cx, cy, isSel ? 19 : 16, 0, Math.PI * 2);
-      mapCtx.strokeStyle = isSel ? '#fff' : 'rgba(255,255,255,0.5)';
-      mapCtx.lineWidth = isSel ? 2 : 1.2;
+      mapCtx.arc(cx, cy, baseR + (isSel ? 8 : 5.5), 0, Math.PI * 2);
+      mapCtx.fill();
+    }
+
+    mapCtx.beginPath();
+    mapCtx.arc(cx, cy, baseR, 0, Math.PI * 2);
+    mapCtx.fillStyle = pal.main;
+    mapCtx.fill();
+
+    // Inner specular core
+    if (sys.intel !== 'UNKNOWN') {
+      mapCtx.beginPath();
+      mapCtx.arc(cx - baseR * 0.22, cy - baseR * 0.22, baseR * 0.42, 0, Math.PI * 2);
+      mapCtx.fillStyle = pal.bright;
+      mapCtx.fill();
+    } else {
+      mapCtx.beginPath();
+      mapCtx.arc(cx, cy, baseR + 3.5, 0, Math.PI * 2);
+      mapCtx.strokeStyle = 'rgba(148, 163, 184, 0.34)';
+      mapCtx.setLineDash([3, 3]);
+      mapCtx.lineWidth = 1.1;
+      mapCtx.stroke();
+      mapCtx.setLineDash([]);
+    }
+
+    if (isSel) {
+      const selPulse = 0.5 + 0.5 * Math.sin(tAnim * 3.2);
+      mapCtx.beginPath();
+      mapCtx.arc(cx, cy, 18.5, 0, Math.PI * 2);
+      mapCtx.strokeStyle = '#ffffff';
+      mapCtx.lineWidth = 1.8;
+      mapCtx.stroke();
+      drawReticleBrackets(mapCtx, cx, cy, 23 + selPulse * 2.2, pal.bright, tAnim * 0.35);
+    } else if (isHover) {
+      mapCtx.beginPath();
+      mapCtx.arc(cx, cy, 16, 0, Math.PI * 2);
+      mapCtx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+      mapCtx.lineWidth = 1.3;
       mapCtx.stroke();
     }
 
     if (sys.intel === 'UNKNOWN') {
-      mapCtx.fillStyle = '#94a3b8';
+      mapCtx.fillStyle = '#cbd5e1';
       mapCtx.font = 'bold 11px ui-monospace, monospace';
       mapCtx.textAlign = 'center';
       mapCtx.textBaseline = 'middle';
       mapCtx.fillText('?', cx, cy);
     }
 
-    mapCtx.fillStyle = '#e2e8f0';
+    mapCtx.fillStyle = isSel ? '#ffffff' : '#e2e8f0';
     mapCtx.font = 'bold 11px ui-monospace, monospace';
     mapCtx.textAlign = 'center';
     mapCtx.textBaseline = 'alphabetic';
     mapCtx.fillText(sys.intel === 'UNKNOWN' ? 'UNKNOWN' : sys.name.toUpperCase(), cx, cy + 28);
 
-    const fleets = getFleetsAt(sys.id);
+    // Diegetic fleet markers with ready cue, hull integrity pips, and strength bars
     fleets.forEach((f, i) => {
+      const fPal = getOwnerPalette(f.owner);
+      const isFleetSel = selected && selected.type === 'fleet' && selected.id === f.id;
       const fx = cx;
-      const fy = cy - 26 - i * 18;
+      const fy = cy - 28 - i * 24;
       const cargoCount = fleetCargoRegs(f).length;
-      const label = `${f.ships.length}S: ${summarizeShipsCompact(f.ships)}${cargoCount ? ` +${cargoCount}R` : ''}`;
+      const label = `${f.ships.length}S ${summarizeShipsCompact(f.ships)}${cargoCount ? ` +${cargoCount}R` : ''}`;
       mapCtx.font = 'bold 9px ui-monospace, monospace';
-      const tw = mapCtx.measureText(label).width + 12;
-      mapCtx.fillStyle = 'rgba(2, 6, 23, 0.88)';
-      mapCtx.fillRect(fx - tw / 2, fy - 8, tw, 15);
-      mapCtx.strokeStyle = f.owner === 'P' ? '#38bdf8' : '#fb7185';
-      mapCtx.lineWidth = 1.2;
-      mapCtx.strokeRect(fx - tw / 2, fy - 8, tw, 15);
-      mapCtx.fillStyle = f.owner === 'P' ? '#38bdf8' : '#fb7185';
-      mapCtx.textAlign = 'center';
+      const textW = mapCtx.measureText(label).width;
+      const strBars = clamp(Math.ceil(fleetPower(f) / 35), 1, 5);
+      const pillW = Math.max(textW + 28, 66);
+      const pillH = 20;
+
+      // Pill container
+      mapCtx.fillStyle = fPal.pillBg;
+      mapCtx.fillRect(fx - pillW / 2, fy - pillH / 2, pillW, pillH);
+      mapCtx.strokeStyle = isFleetSel ? '#ffffff' : fPal.main;
+      mapCtx.lineWidth = isFleetSel ? 1.8 : 1.2;
+      mapCtx.strokeRect(fx - pillW / 2, fy - pillH / 2, pillW, pillH);
+
+      // Ready-to-move diegetic status dot (left edge)
+      const dotX = fx - pillW / 2 + 6;
+      const dotY = fy - 2.5;
+      mapCtx.beginPath();
+      mapCtx.arc(dotX, dotY, 2.4, 0, Math.PI * 2);
+      mapCtx.fillStyle = f.owner === 'P'
+        ? (!f.moved ? (Math.sin(tAnim * 6) > 0 ? '#7dd3fc' : '#38bdf8') : '#475569')
+        : fPal.main;
+      mapCtx.fill();
+
+      // Label
+      mapCtx.fillStyle = isFleetSel ? '#ffffff' : fPal.bright;
+      mapCtx.textAlign = 'left';
       mapCtx.textBaseline = 'middle';
-      mapCtx.fillText(label, fx, fy);
+      mapCtx.fillText(label, dotX + 6, fy - 2.5);
+
+      // Compact strength bars (right side)
+      const barBaseX = fx + pillW / 2 - 4 - strBars * 3;
+      for (let b = 0; b < strBars; b++) {
+        mapCtx.fillStyle = fPal.main;
+        mapCtx.fillRect(barBaseX + b * 3, fy - 6 + (4 - b) * 0.7, 2, 3.5 + b * 0.7);
+      }
+
+      // Compact hull integrity pips along bottom edge of marker (max 8 pips)
+      const pipShips = f.ships.slice(0, 8);
+      const pipW = 5;
+      const pipGap = 2;
+      const totalPipW = pipShips.length * pipW + Math.max(0, pipShips.length - 1) * pipGap;
+      const pipStartX = fx - totalPipW / 2;
+      const pipY = fy + 4.5;
+      pipShips.forEach((sh, pi) => {
+        const ratio = sh.maxHp > 0 ? sh.hp / sh.maxHp : 1;
+        mapCtx.fillStyle = ratio > 0.6 ? '#34d399' : ratio > 0.3 ? '#fbbf24' : '#fb7185';
+        mapCtx.fillRect(pipStartX + pi * (pipW + pipGap), pipY, pipW, 2.5);
+        if (sh.shields > 0) {
+          mapCtx.fillStyle = '#bae6fd';
+          mapCtx.fillRect(pipStartX + pi * (pipW + pipGap), pipY - 1, pipW, 1);
+        }
+      });
     });
   });
+}
+
+function ensurePlanetSphereCache(planet, theme, radius, dpr) {
+  const rInt = Math.max(24, Math.round(radius));
+  const key = `${planet.id}|${rInt}|${dpr}`;
+  if (planetSphereCache.key === key && planetSphereCache.canvas) return planetSphereCache;
+
+  const pad = 12;
+  const size = (rInt + pad) * 2;
+  const off = createOffscreenCanvas(size * dpr, size * dpr);
+  if (!off) return null;
+
+  const ctx = off.ctx;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const cx = size / 2;
+  const cy = size / 2;
+
+  // Atmospheric outer ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, rInt + 5, 0, Math.PI * 2);
+  ctx.fillStyle = theme.core || 'rgba(56, 189, 248, 0.12)';
+  ctx.fill();
+
+  const grad = ctx.createRadialGradient(cx - rInt * 0.26, cy - rInt * 0.26, rInt * 0.08, cx, cy, rInt);
+  grad.addColorStop(0, theme.core);
+  grad.addColorStop(1, theme.fill);
+  ctx.beginPath();
+  ctx.arc(cx, cy, rInt, 0, Math.PI * 2);
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Subtle clipped latitude/longitude tactical scanlines
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, rInt - 1, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+  ctx.lineWidth = 1;
+  for (let i = -2; i <= 2; i++) {
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + i * rInt * 0.28, rInt * 0.98, rInt * 0.18, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, rInt, 0, Math.PI * 2);
+  ctx.strokeStyle = theme.stroke;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  planetSphereCache.key = key;
+  planetSphereCache.canvas = off.canvas;
+  planetSphereCache.size = size;
+  return planetSphereCache;
 }
 
 export function drawPlanet(mapCtx, w, h) {
@@ -1355,22 +2267,24 @@ export function drawPlanet(mapCtx, w, h) {
   const { sys, planet } = found;
   const theme = PLANET_THEMES[planet.id] || { fill: 'rgba(12, 26, 46, 0.85)', stroke: 'rgba(56, 189, 248, 0.35)', core: 'rgba(56, 189, 248, 0.12)' };
   const radius = Math.min(w, h) * 0.38;
+  const dpr = mapCanvasState.dpr || 1;
+  const tAnim = state.animTime || 0;
 
-  mapCtx.save();
-  const grad = mapCtx.createRadialGradient(w / 2 - radius * 0.25, h / 2 - radius * 0.25, radius * 0.1, w / 2, h / 2, radius);
-  grad.addColorStop(0, theme.core);
-  grad.addColorStop(1, theme.fill);
-  mapCtx.beginPath();
-  mapCtx.arc(w / 2, h / 2, radius, 0, Math.PI * 2);
-  mapCtx.fillStyle = grad;
-  mapCtx.fill();
-  mapCtx.strokeStyle = theme.stroke;
-  mapCtx.lineWidth = 2;
-  mapCtx.stroke();
-  mapCtx.restore();
+  const sphere = ensurePlanetSphereCache(planet, theme, radius, dpr);
+  if (sphere && sphere.canvas) {
+    mapCtx.drawImage(sphere.canvas, w / 2 - sphere.size / 2, h / 2 - sphere.size / 2, sphere.size, sphere.size);
+  } else {
+    mapCtx.beginPath();
+    mapCtx.arc(w / 2, h / 2, radius, 0, Math.PI * 2);
+    mapCtx.fillStyle = theme.fill;
+    mapCtx.fill();
+    mapCtx.strokeStyle = theme.stroke;
+    mapCtx.lineWidth = 2;
+    mapCtx.stroke();
+  }
 
   if (sys.intel === 'UNKNOWN') {
-    mapCtx.fillStyle = 'rgba(148, 163, 184, 0.75)';
+    mapCtx.fillStyle = 'rgba(203, 213, 225, 0.85)';
     mapCtx.font = 'bold 13px ui-monospace, monospace';
     mapCtx.textAlign = 'center';
     mapCtx.textBaseline = 'middle';
@@ -1383,43 +2297,92 @@ export function drawPlanet(mapCtx, w, h) {
     ? planet.sectors.find(s => s.armyId === activeArmy.id)
     : null;
 
+  // Sector supply & assault links with clear tactical weights
   planet.sectors.forEach(s => {
     s.links.forEach(lid => {
       if (s.id > lid) return;
       const t = planet.sectors.find(x => x.id === lid);
       if (!t) return;
+      const x1 = s.x / 100 * w, y1 = s.y / 100 * h;
+      const x2 = t.x / 100 * w, y2 = t.y / 100 * h;
       const reachable = srcSec && ((srcSec.id === s.id && srcSec.links.includes(t.id)) || (srcSec.id === t.id && srcSec.links.includes(s.id)));
+      const friendlySupply = s.owner === 'P' && t.owner === 'P';
+      const frontline = (s.owner === 'P' && t.owner === 'E') || (s.owner === 'E' && t.owner === 'P');
+
+      mapCtx.save();
       mapCtx.beginPath();
-      mapCtx.moveTo(s.x / 100 * w, s.y / 100 * h);
-      mapCtx.lineTo(t.x / 100 * w, t.y / 100 * h);
-      mapCtx.strokeStyle = reachable ? 'rgba(56, 189, 248, 0.75)' : 'rgba(148,163,184,0.32)';
-      mapCtx.lineWidth = reachable ? 2.2 : 1.5;
-      mapCtx.stroke();
+      mapCtx.moveTo(x1, y1);
+      mapCtx.lineTo(x2, y2);
+      if (reachable) {
+        const hostileTarget = (srcSec.id === s.id ? t.owner : s.owner) === 'E';
+        mapCtx.strokeStyle = hostileTarget ? 'rgba(251, 113, 133, 0.82)' : 'rgba(125, 211, 252, 0.82)';
+        mapCtx.lineWidth = 2.6;
+        mapCtx.setLineDash([7, 4]);
+        mapCtx.lineDashOffset = -(tAnim * 28);
+        mapCtx.stroke();
+        mapCtx.setLineDash([]);
+      } else if (friendlySupply) {
+        mapCtx.strokeStyle = FACTION_PALETTE.P.lane;
+        mapCtx.lineWidth = 2.1;
+        mapCtx.stroke();
+      } else if (frontline) {
+        mapCtx.strokeStyle = FACTION_PALETTE.C.lane;
+        mapCtx.lineWidth = 2.0;
+        mapCtx.setLineDash([6, 4]);
+        mapCtx.stroke();
+        mapCtx.setLineDash([]);
+      } else {
+        mapCtx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+        mapCtx.lineWidth = 1.4;
+        mapCtx.stroke();
+      }
+      mapCtx.restore();
     });
   });
 
+  // Sectors with pulse rings for selected/contested nodes and compact regiment health pips
   planet.sectors.forEach(s => {
     const cx = s.x / 100 * w, cy = s.y / 100 * h;
-    const col = s.owner === 'P' ? '#38bdf8' : s.owner === 'E' ? '#fb7185' : '#64748b';
+    const pal = getOwnerPalette(s.owner);
     const isSel = selected && ((selected.type === 'sector' && selected.id === s.id) || (selected.type === 'army' && selected.sectorId === s.id));
     const isHover = state.hoverNode === s.id;
     const isMoveTarget = srcSec && srcSec.links.includes(s.id);
+    const isFrontlineSector = s.links.some(lid => {
+      const nb = planet.sectors.find(x => x.id === lid);
+      return nb && nb.owner !== s.owner && nb.owner !== 'N' && s.owner !== 'N';
+    });
+
+    if (isFrontlineSector || planet.blockaded) {
+      const wave = 0.5 + 0.5 * Math.sin(tAnim * 3.6 + s.x * 0.1);
+      mapCtx.save();
+      mapCtx.beginPath();
+      mapCtx.arc(cx, cy, 26 + wave * 6, 0, Math.PI * 2);
+      mapCtx.strokeStyle = planet.blockaded ? FACTION_PALETTE.E.main : FACTION_PALETTE.C.main;
+      mapCtx.globalAlpha = 0.36 - wave * 0.24;
+      mapCtx.lineWidth = 1.5;
+      mapCtx.stroke();
+      mapCtx.restore();
+    }
 
     if (isMoveTarget) {
       mapCtx.beginPath();
-      mapCtx.arc(cx, cy, 28 + Math.sin(state.animTime * 4) * 2, 0, Math.PI * 2);
-      mapCtx.strokeStyle = s.owner === 'E' ? 'rgba(251, 113, 133, 0.65)' : 'rgba(56, 189, 248, 0.65)';
-      mapCtx.lineWidth = 1.5;
+      mapCtx.arc(cx, cy, 28 + Math.sin(tAnim * 4.5) * 2.5, 0, Math.PI * 2);
+      mapCtx.strokeStyle = s.owner === 'E' ? 'rgba(251, 113, 133, 0.78)' : 'rgba(125, 211, 252, 0.78)';
+      mapCtx.lineWidth = 1.8;
       mapCtx.stroke();
     }
 
     mapCtx.beginPath();
     mapCtx.arc(cx, cy, 22, 0, Math.PI * 2);
-    mapCtx.fillStyle = col + 'cc';
+    mapCtx.fillStyle = pal.main + 'cc';
     mapCtx.fill();
-    mapCtx.strokeStyle = isSel ? '#fff' : isHover ? 'rgba(255,255,255,0.6)' : '#030712';
-    mapCtx.lineWidth = isSel ? 3 : 1.5;
+    mapCtx.strokeStyle = isSel ? '#fff' : isHover ? 'rgba(255,255,255,0.7)' : '#030712';
+    mapCtx.lineWidth = isSel ? 2.8 : 1.5;
     mapCtx.stroke();
+
+    if (isSel) {
+      drawReticleBrackets(mapCtx, cx, cy, 29 + Math.sin(tAnim * 3.2) * 1.5, pal.bright, -tAnim * 0.3);
+    }
 
     mapCtx.fillStyle = '#fff';
     mapCtx.font = 'bold 12px ui-monospace, monospace';
@@ -1434,10 +2397,11 @@ export function drawPlanet(mapCtx, w, h) {
 
     if (s.armyId && planet.armies[s.armyId]) {
       const a = planet.armies[s.armyId];
+      const aPal = getOwnerPalette(a.owner);
       const pow = armyPower(a);
       mapCtx.beginPath();
-      mapCtx.arc(cx + 16, cy - 16, 10, 0, Math.PI * 2);
-      mapCtx.fillStyle = a.owner === 'P' ? '#38bdf8' : '#fb7185';
+      mapCtx.arc(cx + 16, cy - 16, 10.5, 0, Math.PI * 2);
+      mapCtx.fillStyle = aPal.main;
       mapCtx.fill();
       mapCtx.strokeStyle = '#030712';
       mapCtx.lineWidth = 1.5;
@@ -1451,16 +2415,27 @@ export function drawPlanet(mapCtx, w, h) {
       const comp = summarizeRegsCompact(a.regs);
       const tag = `${a.regs.length} REG (${pow}P): ${comp}`;
       mapCtx.font = 'bold 9px ui-monospace, monospace';
-      const tw = mapCtx.measureText(tag).width + 10;
-      mapCtx.fillStyle = 'rgba(2, 6, 23, 0.85)';
-      mapCtx.fillRect(cx - tw / 2, cy + 39, tw, 14);
-      mapCtx.strokeStyle = a.owner === 'P' ? 'rgba(56,189,248,0.6)' : 'rgba(251,113,133,0.6)';
+      const tw = mapCtx.measureText(tag).width + 12;
+      mapCtx.fillStyle = aPal.pillBg;
+      mapCtx.fillRect(cx - tw / 2, cy + 39, tw, 18);
+      mapCtx.strokeStyle = aPal.main;
       mapCtx.lineWidth = 1;
-      mapCtx.strokeRect(cx - tw / 2, cy + 39, tw, 14);
-      mapCtx.fillStyle = a.owner === 'P' ? '#38bdf8' : '#fb7185';
+      mapCtx.strokeRect(cx - tw / 2, cy + 39, tw, 18);
+      mapCtx.fillStyle = aPal.bright;
       mapCtx.textAlign = 'center';
       mapCtx.textBaseline = 'middle';
       mapCtx.fillText(tag, cx, cy + 46);
+
+      // Compact regiment HP pips
+      const regs = a.regs.slice(0, 6);
+      const pW = 6, pGap = 2;
+      const totW = regs.length * pW + Math.max(0, regs.length - 1) * pGap;
+      const px0 = cx - totW / 2;
+      regs.forEach((rg, ri) => {
+        const ratio = rg.maxHp > 0 ? rg.hp / rg.maxHp : 1;
+        mapCtx.fillStyle = ratio > 0.6 ? '#34d399' : ratio > 0.3 ? '#fbbf24' : '#fb7185';
+        mapCtx.fillRect(px0 + ri * (pW + pGap), cy + 52.5, pW, 2.5);
+      });
     }
   });
 
@@ -1476,18 +2451,18 @@ export function drawPlanet(mapCtx, w, h) {
     const bx = w - maxW - 14;
     const by = 12;
     const bh = 22 + lines.length * 16;
-    mapCtx.fillStyle = 'rgba(10, 17, 34, 0.86)';
+    mapCtx.fillStyle = 'rgba(10, 17, 34, 0.9)';
     mapCtx.fillRect(bx, by, maxW, bh);
-    mapCtx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+    mapCtx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
     mapCtx.lineWidth = 1;
     mapCtx.strokeRect(bx, by, maxW, bh);
-    mapCtx.fillStyle = '#38bdf8';
+    mapCtx.fillStyle = '#7dd3fc';
     mapCtx.textAlign = 'left';
     mapCtx.textBaseline = 'top';
     mapCtx.fillText('ORBITAL PRESENCE', bx + 10, by + 6);
     lines.forEach((l, idx) => {
       const f = orbitFleets[idx];
-      mapCtx.fillStyle = f.owner === 'P' ? '#e2e8f0' : '#fb7185';
+      mapCtx.fillStyle = f.owner === 'P' ? '#e2e8f0' : '#fda4af';
       mapCtx.fillText(l, bx + 10, by + 22 + idx * 16);
     });
   }

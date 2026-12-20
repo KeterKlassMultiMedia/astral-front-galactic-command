@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="theme-color" content="#020611" />
 <title>Astral Front — Galactic Command</title>
 <link rel="stylesheet" href="css/style.css" />
 </head>
@@ -10,20 +11,20 @@
 
 <header>
   <div class="brand">
-    <div class="brand-emblem"></div>
+    <div class="brand-emblem" aria-hidden="true"></div>
     <div>
       <h1>ASTRAL FRONT</h1>
       <div class="sub" id="turnLabel">CYCLE 01 // SOLAR VANGUARD</div>
     </div>
   </div>
-  <div class="res" id="resBar">
+  <div class="res" id="resBar" aria-label="Strategic resources">
     <div><span class="lbl">CRD</span> <span class="val" id="rCredits">140</span> <span class="inc" id="iCredits">+40</span></div>
     <div><span class="lbl">ALY</span> <span class="val" id="rAlloys">90</span> <span class="inc" id="iAlloys">+0</span></div>
     <div><span class="lbl">MNP</span> <span class="val" id="rManpower">70</span> <span class="inc" id="iManpower">+25</span></div>
   </div>
-  <div class="tabs" id="viewTabs">
-    <button class="active" data-view="GALAXY">Star Map</button>
-    <button data-view="PLANET">Surface Ops</button>
+  <div class="tabs" id="viewTabs" role="tablist" aria-label="Strategic view">
+    <button class="active" data-view="GALAXY" role="tab" aria-selected="true">Star Map</button>
+    <button data-view="PLANET" role="tab" aria-selected="false">Surface Ops</button>
   </div>
   <div class="actions">
     <button class="primary" id="btnEndTurn">End Cycle</button>
@@ -34,8 +35,11 @@
 <div id="main">
   <div id="mapWrap">
     <canvas id="map"></canvas>
+    <div id="cycleToast" class="status-toast" role="status" aria-live="polite" aria-atomic="true"></div>
+    <div id="hudToastQueue" aria-live="polite" aria-atomic="false"></div>
+    <button id="btnToggleConsole" type="button" aria-expanded="true" aria-controls="side">Hide Panel</button>
   </div>
-  <div id="side">
+  <aside id="side" aria-label="Command console">
     <div class="panel" id="inspect">
       <h3 id="inspectType">Star System</h3>
       <div class="title" id="inspectName">—</div>
@@ -45,47 +49,57 @@
       <div class="btn-row" id="inspectActions"></div>
     </div>
     <div class="log-header">Tactical Telemetry Log</div>
-    <div id="log"></div>
-  </div>
+    <div id="log" role="log" aria-live="polite"></div>
+  </aside>
 </div>
 
-<!-- Main Menu -->
-<div class="overlay show" id="menu">
+<!-- Command Launch / Reset Sheet -->
+<div class="overlay show" id="menu" role="dialog" aria-labelledby="menuTitle">
   <div class="modal">
     <div class="kicker">Strategic Command Interface</div>
-    <h2>ASTRAL FRONT</h2>
+    <h2 id="menuTitle">ASTRAL FRONT</h2>
     <p>Coordinate interstellar task forces, blockade contested worlds, and execute tactical orbital and planetary assaults across the sector.</p>
-    <button onclick="startCampaign()">Initialize Campaign</button>
-    <button class="secondary" onclick="startCampaign(true)">Quick Skirmish</button>
+    <div class="modal-actions">
+      <button type="button" onclick="startCampaign()">Initialize Campaign</button>
+      <button type="button" class="secondary" onclick="startCampaign(true)">Quick Skirmish</button>
+      <button type="button" class="ghost" id="btnDismissMenu" onclick="document.getElementById('menu').classList.remove('show')">Return to Sector</button>
+    </div>
   </div>
 </div>
 
 <!-- Combat Overlay -->
-<div id="combat">
+<div id="combat" role="region" aria-label="Tactical engagement">
   <header>
     <div class="brand">
-      <div class="brand-emblem"></div>
+      <div class="brand-emblem" aria-hidden="true"></div>
       <div>
         <h1 id="combatTitle">TACTICAL ENGAGEMENT</h1>
         <div class="sub" id="combatSub">REAL-TIME // WASD + MOUSE • TAB TO HOT-SWAP</div>
       </div>
     </div>
     <div class="actions">
-      <button id="btnCombatMute">SFX: ON</button>
-      <button id="btnAutoResolve">Auto-Resolve</button>
-      <button id="btnEndCombat" class="primary" style="display:none">Return to Sector</button>
+      <button type="button" id="btnCombatMute">SFX: ON</button>
+      <button type="button" id="btnAutoResolve">Auto-Resolve</button>
+      <button type="button" id="btnEndCombat" class="primary" style="display:none">Return to Sector</button>
     </div>
   </header>
   <div id="combatStage">
     <canvas id="combatCanvas"></canvas>
     <div id="combatTouch">
-      <div class="c-joy" id="cJoyMove"><div class="c-joy-knob" id="cJoyMoveKnob"></div></div>
-      <div class="c-joy" id="cJoyAim"><div class="c-joy-knob" id="cJoyAimKnob"></div></div>
-      <button id="cBtnDash">DASH</button>
+      <div class="c-joy" id="cJoyMove" aria-label="Move joystick"><div class="c-joy-knob" id="cJoyMoveKnob"></div></div>
+      <div class="c-joy" id="cJoyAim" aria-label="Aim joystick"><div class="c-joy-knob" id="cJoyAimKnob"></div></div>
+      <button type="button" id="cBtnDash">DASH</button>
     </div>
   </div>
   <div id="combatUI">
-    <div id="combatRoster"></div>
+    <div id="combatRoster" aria-label="Active squad roster"></div>
+    <div id="combatAbility" aria-label="Active unit ability">
+      <div class="ability-row">
+        <span id="cAbilityName">[Q/SHIFT] ABILITY</span>
+        <span id="cAbilityState">READY</span>
+      </div>
+      <div class="ability-bar"><div id="cAbilityFill"></div></div>
+    </div>
     <div class="info" id="combatInfo">WASD Move • Mouse Aim/Fire • Shift Dash • Tab/1-6 Hot-Swap</div>
   </div>
 </div>
@@ -97,5 +111,69 @@
 <script type="module" src="js/combat.js"></script>
 <script type="module" src="js/strategy.js"></script>
 <script type="module" src="js/render.js"></script>
+<script>
+/* HUD-only ergonomic helpers (toast queue, non-blocking reset sheet, mobile panel toggle) */
+(function () {
+  const queueEl = document.getElementById('hudToastQueue');
+  const logEl = document.getElementById('log');
+  const menuEl = document.getElementById('menu');
+  const mainEl = document.getElementById('main');
+  const toggleBtn = document.getElementById('btnToggleConsole');
+  let lastMsg = '';
+  let campaignActive = false;
+
+  function classifyTone(msg) {
+    const m = msg.toLowerCase();
+    if (/victory|captured|built|commissioned|recruited|repaired|promoted|unlocked|saved/.test(m)) return 'tone-good';
+    if (/defeat|failed|cannot|insufficient|blockaded|interdict|locked|destroyed|lost|full/.test(m)) return 'tone-bad';
+    if (/cycle|bombard|warning|enemy|intercept/.test(m)) return 'tone-warn';
+    return '';
+  }
+
+  function pushToast(msg) {
+    if (!queueEl || !msg || msg === lastMsg) return;
+    if (msg.startsWith('--- Cycle')) return; /* Handled by #cycleToast banner */
+    lastMsg = msg;
+    const item = document.createElement('div');
+    const tone = classifyTone(msg);
+    item.className = 'hud-toast' + (tone ? ' ' + tone : '');
+    item.textContent = msg;
+    queueEl.appendChild(item);
+    while (queueEl.children.length > 3) queueEl.firstChild.remove();
+    setTimeout(() => {
+      item.classList.add('leaving');
+      setTimeout(() => item.remove(), 260);
+    }, 3000);
+  }
+
+  if (logEl && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => {
+      const first = logEl.firstElementChild;
+      if (first && first.textContent) {
+        campaignActive = true;
+        if (menuEl && !menuEl.classList.contains('show')) {
+          menuEl.classList.add('compact-sheet');
+        }
+        pushToast(first.textContent.trim());
+      }
+    }).observe(logEl, { childList: true });
+  }
+
+  if (menuEl) {
+    menuEl.addEventListener('click', e => {
+      if (e.target === menuEl && campaignActive) menuEl.classList.remove('show');
+    });
+  }
+
+  if (toggleBtn && mainEl) {
+    toggleBtn.addEventListener('click', () => {
+      const collapsed = mainEl.classList.toggle('console-collapsed');
+      toggleBtn.textContent = collapsed ? 'Command Panel' : 'Hide Panel';
+      toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+      requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+    });
+  }
+})();
+</script>
 </body>
 </html>
