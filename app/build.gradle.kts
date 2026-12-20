@@ -27,6 +27,10 @@ abstract class SyncWebAssetsTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val jsDir: DirectoryProperty
 
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val assetsDir: DirectoryProperty
+
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
@@ -40,6 +44,7 @@ abstract class SyncWebAssetsTask : DefaultTask() {
             from(indexHtml)
             from(cssDir) { into("css") }
             from(jsDir) { into("js") }
+            from(assetsDir) { into("assets") }
             into(targetWww)
         }
     }
@@ -99,6 +104,7 @@ androidComponents {
             indexHtml.set(rootProject.layout.projectDirectory.file("index.html"))
             cssDir.set(rootProject.layout.projectDirectory.dir("css"))
             jsDir.set(rootProject.layout.projectDirectory.dir("js"))
+            assetsDir.set(rootProject.layout.projectDirectory.dir("assets"))
         }
         variant.sources.assets?.addGeneratedSourceDirectory(
             taskProvider,

@@ -163,10 +163,15 @@ class MainActivity : AppCompatActivity() {
             return notFoundResponse()
         }
 
-        val assetPath = "www/$normalized"
+        val resolvedPath = if (normalized == "favicon.ico") {
+            "assets/astral-front-icon.png"
+        } else {
+            normalized
+        }
+        val assetPath = "www/$resolvedPath"
         return try {
             val stream = assets.open(assetPath)
-            val mimeType = guessMimeType(normalized)
+            val mimeType = guessMimeType(resolvedPath)
             val headers = mapOf(
                 "Access-Control-Allow-Origin" to "https://$LOCAL_HOST",
                 "Cache-Control" to "no-cache"

@@ -859,6 +859,7 @@ canvas {
   align-items: center;
   justify-content: center;
   z-index: 50;
+  overflow-y: auto;
   padding: calc(16px + var(--sat)) calc(16px + var(--sar)) calc(16px + var(--sab)) calc(16px + var(--sal));
 }
 
@@ -866,19 +867,59 @@ canvas {
   display: flex;
 }
 
-/* When returning to menu mid-campaign, dock as a compact non-blocking banner */
-.overlay.compact-sheet {
-  background: rgba(2, 6, 18, 0.42);
+/* Dimmed landscape key art backdrop behind the initial launch menu */
+#menu {
+  isolation: isolate;
+  background: #020611;
+}
+
+#menu::before,
+#menu::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+
+#menu::before {
+  background-image: url("../assets/astral-front-banner.png");
+  background-size: cover;
+  background-position: center 28%;
+  background-repeat: no-repeat;
+  opacity: 0.44;
+  transform: scale(1.03);
+}
+
+#menu::after {
+  background:
+    radial-gradient(ellipse at 50% 42%, rgba(4, 12, 28, 0.38) 0%, rgba(2, 6, 18, 0.86) 72%, rgba(1, 4, 12, 0.96) 100%),
+    linear-gradient(180deg, rgba(2, 6, 18, 0.62) 0%, rgba(2, 6, 18, 0.48) 45%, rgba(1, 4, 12, 0.88) 100%);
+}
+
+/* When returning to menu mid-campaign, dock as a compact non-blocking banner over live star map */
+.overlay.compact-sheet,
+#menu.compact-sheet {
+  background: rgba(2, 6, 18, 0.46);
   backdrop-filter: blur(3px);
   -webkit-backdrop-filter: blur(3px);
   align-items: flex-end;
   padding-bottom: calc(20px + var(--sab));
 }
 
+#menu.compact-sheet::before,
+#menu.compact-sheet::after {
+  display: none;
+}
+
 .modal {
-  background: var(--panel-solid);
+  position: relative;
+  z-index: 1;
+  background: rgba(7, 15, 32, 0.92);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--border-bright);
-  box-shadow: 0 16px 60px rgba(0, 0, 0, 0.8), 0 0 40px rgba(56, 189, 248, 0.18);
+  box-shadow: 0 20px 64px rgba(0, 0, 0, 0.88), 0 0 44px rgba(56, 189, 248, 0.22);
   padding: 28px 24px;
   max-width: 460px;
   width: 100%;
@@ -887,6 +928,7 @@ canvas {
 }
 
 .overlay.compact-sheet .modal {
+  background: var(--panel-solid);
   padding: 20px 20px;
   max-width: 520px;
 }
