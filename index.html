@@ -1,1 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Astral Front — Galactic Command</title>
+<link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
 
+<header>
+  <div class="brand">
+    <div class="brand-emblem"></div>
+    <div>
+      <h1>ASTRAL FRONT</h1>
+      <div class="sub" id="turnLabel">CYCLE 01 // SOLAR VANGUARD</div>
+    </div>
+  </div>
+  <div class="res" id="resBar">
+    <div><span class="lbl">CRD</span> <span class="val" id="rCredits">140</span> <span class="inc" id="iCredits">+40</span></div>
+    <div><span class="lbl">ALY</span> <span class="val" id="rAlloys">90</span> <span class="inc" id="iAlloys">+0</span></div>
+    <div><span class="lbl">MNP</span> <span class="val" id="rManpower">70</span> <span class="inc" id="iManpower">+25</span></div>
+  </div>
+  <div class="tabs" id="viewTabs">
+    <button class="active" data-view="GALAXY">Star Map</button>
+    <button data-view="PLANET">Surface Ops</button>
+  </div>
+  <div class="actions">
+    <button class="primary" id="btnEndTurn">End Cycle</button>
+    <button id="btnNew">Reset</button>
+  </div>
+</header>
+
+<div id="main">
+  <div id="mapWrap">
+    <canvas id="map"></canvas>
+  </div>
+  <div id="side">
+    <div class="panel" id="inspect">
+      <h3 id="inspectType">Star System</h3>
+      <div class="title" id="inspectName">—</div>
+      <div class="meta" id="inspectMeta"></div>
+      <div id="inspectBuild"></div>
+      <div class="list" id="inspectList"></div>
+      <div class="btn-row" id="inspectActions"></div>
+    </div>
+    <div class="log-header">Tactical Telemetry Log</div>
+    <div id="log"></div>
+  </div>
+</div>
+
+<!-- Main Menu -->
+<div class="overlay show" id="menu">
+  <div class="modal">
+    <div class="kicker">Strategic Command Interface</div>
+    <h2>ASTRAL FRONT</h2>
+    <p>Coordinate interstellar task forces, blockade contested worlds, and execute tactical orbital and planetary assaults across the sector.</p>
+    <button onclick="startCampaign()">Initialize Campaign</button>
+    <button class="secondary" onclick="startCampaign(true)">Quick Skirmish</button>
+  </div>
+</div>
+
+<!-- Combat Overlay -->
+<div id="combat">
+  <header>
+    <div class="brand">
+      <div class="brand-emblem"></div>
+      <div>
+        <h1 id="combatTitle">TACTICAL ENGAGEMENT</h1>
+        <div class="sub" id="combatSub">REAL-TIME // WASD + MOUSE • TAB TO HOT-SWAP</div>
+      </div>
+    </div>
+    <div class="actions">
+      <button id="btnCombatMute">SFX: ON</button>
+      <button id="btnAutoResolve">Auto-Resolve</button>
+      <button id="btnEndCombat" class="primary" style="display:none">Return to Sector</button>
+    </div>
+  </header>
+  <div id="combatStage">
+    <canvas id="combatCanvas"></canvas>
+    <div id="combatTouch">
+      <div class="c-joy" id="cJoyMove"><div class="c-joy-knob" id="cJoyMoveKnob"></div></div>
+      <div class="c-joy" id="cJoyAim"><div class="c-joy-knob" id="cJoyAimKnob"></div></div>
+      <button id="cBtnDash">DASH</button>
+    </div>
+  </div>
+  <div id="combatUI">
+    <div id="combatRoster"></div>
+    <div class="info" id="combatInfo">WASD Move • Mouse Aim/Fire • Shift Dash • Tab/1-6 Hot-Swap</div>
+  </div>
+</div>
+
+<script type="module" src="js/state.js"></script>
+<script type="module" src="js/data.js"></script>
+<script type="module" src="js/economy.js"></script>
+<script type="module" src="js/audio.js"></script>
+<script type="module" src="js/combat.js"></script>
+<script type="module" src="js/strategy.js"></script>
+<script type="module" src="js/render.js"></script>
+</body>
+</html>

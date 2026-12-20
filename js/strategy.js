@@ -517,4 +517,384 @@ export function bombard(fleetId, planetId) {
   const charges = hasShield ? 1 : 2;
   found.planet.bombardment += charges;
   found.planet.bombardmentFresh = true;
-  log(`Orbital bombardment of ${found.planet.n
+  log(`Orbital bombardment of ${found.planet.name}: +${charges} strike charge${charges > 1 ? 's' : ''}${hasShield ? ' (Shield Gen dampened)' : ''}.`);
+  uiHooks.render();
+}
+
+export function dropForces(fleetId, planetId) {
+  const G = state.G;
+  const f = G.fleets[fleetId];
+  const found = findPlanet(planetId);
+  if (!f || !found || f.systemId !== found.sys.id) return;
+  const transport = f.ships.find(s => s.type === 'TRANSPORT' && s.cargo && s.cargo.length);
+  if (!transport) { log('No troops in transport.'); return; }
+  let targetSec = found.planet.sectors.find(s => (s.type === 'LANDING' || s.type === 'SPACEPORT') && (s.owner === 'P' || !s.armyId));
+  if (!targetSec) targetSec = found.planet.sectors.find(s => s.type === 'LANDING');
+  if (!targetSec) return;
+
+  if (targetSec.owner === 'E' || (targetSec.armyId && found.planet.armies[targetSec.armyId]?.owner === 'E')) {
+    const invaders = {
+      id: uid('army'),
+      name: 'Drop Assault',
+      owner: 'P',
+      sectorId: null,
+      moved: true,
+      regs: transport.cargo.splice(0, transport.cargo.length)
+    };
+    uiHooks.startGroundCombat(found.planet, invaders, targetSec);
+  } else {
+    let army = targetSec.armyId ? found.planet.armies[targetSec.armyId] : null;
+    if (!army) {
+      army = { id: uid('army'), name: 'Drop Force', owner: 'P', sectorId: targetSec.id, moved: false, regs: [] };
+      found.planet.armies[army.id] = army;
+      targetSec.armyId = army.id;
+    }
+    while (transport.cargo.length && army.regs.length < 6) {
+      army.regs.push(transport.cargo.shift());
+    }
+    targetSec.owner = 'P';
+    found.planet.orbital = found.planet.sectors.every(s => s.owner === 'P') ? 'P' :
+                           found.planet.sectors.every(s => s.owner === 'E') ? 'E' : 'C';
+    updateSystemOwner(found.sys);
+    refreshIncome();
+    log(`Ground forces dropped at ${targetSec.name}.`);
+    G.activePlanetId = found.planet.id;
+    state.view = 'PLANET';
+    if (typeof document !== 'undefined') {
+      document.querySelectorAll('#viewTabs button').forEach(b => b.classList.toggle('active', b.dataset.view === 'PLANET'));
+    }
+    uiHooks.render();
+  }
+}
+
+export function embarkForces(planetId, armyId, fleetId) {
+  const G = state.G;
+  const found = findPlanet(planetId);
+  if (!found) return;
+  const { sys, planet } = found;
+  if (planet.blockaded) { log('Blockade prevents troop embarkation.'); return; }
+  const army = planet.armies[armyId];
+  if (!army || army.owner !== 'P' || !army.regs.length) return;
+  const sec = planet.sectors.find(s => s.armyId === armyId);
+  if (!sec || (sec.type !== 'SPACEPORT' && sec.type !== 'LANDING')) {
+    log('Army must be stationed at a Spaceport or Landing Zone to embark.');
+    return;
+  }
+  const fleet = fleetId ? G.fleets[fleetId] : getFleetsAt(sys.id).find(f => f.owner === 'P' && transportFreeSlots(f) > 0);
+  if (!fleet || fleet.systemId !== sys.id) { log('No friendly transport with free capacity in orbit.'); return; }
+  const cap = transportCapacity();
+  const chosen = army.regs.filter(r => state.selectedUnitIds.has(r.id));
+  const toLoad = chosen.length > 0 ? chosen : [...army.regs];
+  let loaded = 0;
+  for (const reg of toLoad) {
+    const tr = fleet.ships.find(sh => sh.type === 'TRANSPORT' && (sh.cargo ? sh.cargo.length : 0) < cap);
+    if (!tr) break;
+    if (!tr.cargo) tr.cargo = [];
+    tr.cargo.push(reg);
+    const idx = army.regs.findIndex(r => r.id === reg.id);
+    if (idx !== -1) army.regs.splice(idx, 1);
+    loaded++;
+  }
+  if (!loaded) { log('Transports are at full capacity.'); return; }
+  if (!army.regs.length) {
+    sec.armyId = null;
+    delete planet.armies[army.id];
+    state.selected = { type: 'sector', id: sec.id };
+  }
+  selectAllUnitsForCurrent();
+  log(`Embarked ${loaded} regiment(s) aboard ${fleet.name}.`);
+  uiHooks.render();
+}
+
+// ============================================================================
+// PLANETARY ACTIONS
+// ============================================================================
+export function moveArmy(planet, armyId, targetSecId) {
+  const army = planet.armies[armyId];
+  if (!army || army.owner !== 'P' || army.moved) return;
+  const src = planet.sectors.find(s => s.armyId === armyId);
+  const dst = planet.sectors.find(s => s.id === targetSecId);
+  if (!src || !dst || !src.links.includes(dst.id)) return;
+
+  const chosen = army.regs.filter(r => state.selectedUnitIds.has(r.id));
+  const isSplit = chosen.length > 0 && chosen.length < army.regs.length;
+  const movingRegs = isSplit ? chosen : army.regs;
+
+  if (dst.owner === 'P' || dst.owner === 'N') {
+    if (dst.armyId) {
+      const dstArmy = planet.armies[dst.armyId];
+      if (!dstArmy || dstArmy.owner !== 'P') return;
+      if (dstArmy.regs.length + movingRegs.length > 6) {
+        log(`Cannot merge: destination army would exceed 6 regiments (${dstArmy.regs.length} + ${movingRegs.length}).`);
+        return;
+      }
+      if (isSplit) {
+        army.regs = army.regs.filter(r => !state.selectedUnitIds.has(r.id));
+      } else {
+        src.armyId = null;
+        delete planet.armies[army.id];
+      }
+      dstArmy.regs.push(...movingRegs);
+      dstArmy.moved = true;
+      state.selected = { type: 'army', id: dstArmy.id, sectorId: dst.id };
+      selectAllUnitsForCurrent();
+      log(`Merged ${movingRegs.length} regiment(s) into ${dstArmy.name} at ${dst.name}.`);
+      uiHooks.render();
+      return;
+    }
+
+    if (isSplit) {
+      army.regs = army.regs.filter(r => !state.selectedUnitIds.has(r.id));
+      const det = {
+        id: uid('army'),
+        name: 'Strike Detachment',
+        owner: 'P',
+        sectorId: dst.id,
+        moved: true,
+        regs: movingRegs
+      };
+      planet.armies[det.id] = det;
+      dst.armyId = det.id;
+      state.selected = { type: 'army', id: det.id, sectorId: dst.id };
+      selectAllUnitsForCurrent();
+      log(`Detached ${movingRegs.length} regiment(s) (${summarizeRegs(movingRegs)}) to ${dst.name}.`);
+    } else {
+      src.armyId = null;
+      dst.armyId = army.id;
+      army.sectorId = dst.id;
+      army.moved = true;
+      log(`${army.name} moved to ${dst.name}.`);
+    }
+    dst.owner = 'P';
+    const owners = new Set(planet.sectors.map(s => s.owner));
+    planet.orbital = owners.size === 1 ? [...owners][0] : 'C';
+    const found = findPlanet(planet.id);
+    if (found) updateSystemOwner(found.sys);
+    refreshIncome();
+    uiHooks.render();
+  } else {
+    if (isSplit) {
+      army.regs = army.regs.filter(r => !state.selectedUnitIds.has(r.id));
+      const strike = {
+        id: uid('army'),
+        name: 'Assault Force',
+        owner: 'P',
+        sectorId: null,
+        moved: true,
+        regs: movingRegs
+      };
+      state.selected = { type: 'army', id: strike.id, sectorId: dst.id };
+      selectAllUnitsForCurrent();
+      uiHooks.startGroundCombat(planet, strike, dst);
+    } else {
+      army.moved = true;
+      uiHooks.startGroundCombat(planet, army, dst);
+    }
+  }
+}
+
+export function buildSectorStructure(planetId, sectorId, buildKey) {
+  const found = findPlanet(planetId);
+  if (!found) return;
+  const { planet } = found;
+  if (planet.blockaded) { log('Blockade prevents surface construction.'); return; }
+  const sec = planet.sectors.find(s => s.id === sectorId);
+  if (!sec || sec.owner !== 'P') return;
+  const b = BUILDING_TYPES[buildKey];
+  if (!b) return;
+  if (buildKey === 'FORTIFY') {
+    if (sec.fort >= 5) { log('Sector fortification is already at max level (5).'); return; }
+  } else {
+    if (sec.type === 'CAPITAL') { log('Cannot convert Capital Citadel.'); return; }
+    if (sec.type === buildKey) { log(`Sector already operates as ${b.name}.`); return; }
+  }
+  if (!canAfford('P', b.cost)) { log('Insufficient resources.'); return; }
+  pay('P', b.cost);
+
+  if (buildKey === 'FORTIFY') {
+    sec.fort += 1;
+    log(`Fortified ${sec.name} to Level ${sec.fort}.`);
+  } else {
+    sec.type = buildKey;
+    const baseName = sec.name.split(' ').slice(0, -1).join(' ') || planet.name;
+    const suffixMap = { SPACEPORT: 'Starport', HIVE: 'Forge', BATTERY: 'Battery', SHIELD: 'Dome' };
+    sec.name = `${baseName} ${suffixMap[buildKey] || b.name}`;
+    log(`Constructed ${b.name} at ${sec.name}.`);
+  }
+  refreshIncome();
+  uiHooks.render();
+}
+
+export function recruit(planetId, sectorId, type) {
+  const found = findPlanet(planetId);
+  if (!found) return;
+  const { planet } = found;
+  if (planet.blockaded) { log('Blockade prevents recruitment.'); return; }
+  const sec = planet.sectors.find(s => s.id === sectorId);
+  if (!sec || sec.type !== 'SPACEPORT' || sec.owner !== 'P') return;
+  const cost = getRegCost(type);
+  if (!canAfford('P', cost)) { log('Insufficient resources.'); return; }
+  let army = sec.armyId ? planet.armies[sec.armyId] : null;
+  if (army && army.regs.length >= 6) { log('Army is full (max 6).'); return; }
+  pay('P', cost);
+  if (!army) {
+    army = { id: uid('army'), name: sec.name + ' Garrison', owner: 'P', sectorId: sec.id, moved: false, regs: [] };
+    planet.armies[army.id] = army;
+    sec.armyId = army.id;
+  }
+  army.regs.push(makeRegiment(type, 'P'));
+  log(`Recruited ${REG_TYPES[type].name} at ${sec.name}.`);
+  uiHooks.render();
+}
+
+// ============================================================================
+// END TURN, AI & SAVE/LOAD
+// ============================================================================
+export function saveCampaign() {
+  try {
+    if (typeof localStorage !== 'undefined' && state.G) {
+      localStorage.setItem(SAVE_KEY, JSON.stringify(state.G));
+    }
+  } catch (_) {}
+}
+
+export function loadCampaign() {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(SAVE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+export function endGalacticTurn() {
+  const G = state.G;
+  if (!G || state.combat) return;
+  Object.values(G.fleets).forEach(f => {
+    if (f.owner === 'P') { f.moved = false; f.acted = false; }
+  });
+  G.systems.forEach(sys => {
+    sys.planets.forEach(p => {
+      Object.values(p.armies).forEach(a => { if (a.owner === 'P') a.moved = false; });
+      p.turn++;
+    });
+  });
+
+  performCycleRefit();
+  applyIncome();
+  showCycleToast(`--- Cycle ${String(G.turn).padStart(2, '0')} income applied ---`);
+
+  const combatTriggered = enemyTurn();
+  if (combatTriggered) {
+    state.enemyTurnPaused = true;
+    return;
+  }
+
+  finishEnemyTurn();
+}
+
+export function enemyTurn() {
+  const G = state.G;
+  let combatTriggered = false;
+  for (const f of Object.values(G.fleets).filter(fl => fl.owner === 'E')) {
+    if (f.moved) continue;
+    if (gravityLockedBy(f)) { f.moved = true; continue; }
+    const home = G.systems.find(s => s.id === f.systemId);
+    if (!home) continue;
+    const targets = home.lanes.map(id => G.systems.find(s => s.id === id)).filter(Boolean);
+    let dest = targets.find(t => getFleetsAt(t.id).some(pf => pf.owner === 'P'));
+    if (!dest) dest = pick(targets);
+    if (!dest) continue;
+    f.systemId = dest.id;
+    f.moved = true;
+    const playerFleets = getFleetsAt(dest.id).filter(pf => pf.owner === 'P');
+    if (playerFleets.length && !state.combat) {
+      uiHooks.startNavalCombat(playerFleets[0], f);
+      combatTriggered = true;
+      break;
+    }
+    log(`Enemy fleet arrived at ${dest.name}.`);
+  }
+
+  // A live engagement pauses the remainder of the enemy strategic turn.
+  if (combatTriggered) return true;
+
+  runEnemyGroundActions();
+  return false;
+}
+
+function runEnemyGroundActions() {
+  const G = state.G;
+  if (!G) return;
+  G.systems.forEach(sys => {
+    sys.planets.forEach(p => {
+      Object.values(p.armies).filter(a => a.owner === 'E' && !a.moved).forEach(army => {
+        const sec = p.sectors.find(s => s.armyId === army.id);
+        if (!sec) return;
+        const adjPlayer = sec.links
+          .map(id => p.sectors.find(s => s.id === id))
+          .find(s => s && s.owner === 'P');
+        if (adjPlayer && armyPower(army) > 80) {
+          army.moved = true;
+          const defArmy = adjPlayer.armyId ? p.armies[adjPlayer.armyId] : null;
+          const atkP = armyPower(army);
+          const defP = defArmy ? armyPower(defArmy) : 40;
+          if (atkP >= defP) {
+            if (defArmy) {
+              defArmy.regs = defArmy.regs.filter(r => (r.hp -= Math.floor(r.maxHp * 0.6)) > 0);
+              if (!defArmy.regs.length) {
+                delete p.armies[defArmy.id];
+                adjPlayer.armyId = null;
+              }
+            }
+            sec.armyId = null;
+            adjPlayer.owner = 'E';
+            adjPlayer.armyId = army.id;
+            army.sectorId = adjPlayer.id;
+            const owners = new Set(p.sectors.map(s => s.owner));
+            p.orbital = owners.size === 1 ? [...owners][0] : 'C';
+            updateSystemOwner(sys);
+            log(`Enemy captured ${adjPlayer.name} on ${p.name}!`);
+          } else {
+            army.regs = army.regs.filter(r => (r.hp -= Math.floor(r.maxHp * 0.5)) > 0);
+            if (!army.regs.length) {
+              delete p.armies[army.id];
+              sec.armyId = null;
+            }
+            log(`Enemy assault on ${adjPlayer.name} repelled.`);
+          }
+        } else {
+          army.moved = true;
+        }
+      });
+      Object.values(p.armies).forEach(a => { a.moved = false; });
+    });
+  });
+
+  Object.values(G.fleets).forEach(f => {
+    if (f.owner === 'E') { f.moved = false; f.acted = false; }
+  });
+}
+
+export function finishEnemyTurn() {
+  const G = state.G;
+  if (!G) return;
+  if (state.enemyTurnPaused) {
+    state.enemyTurnPaused = false;
+    runEnemyGroundActions();
+  }
+  G.turn++;
+  if (typeof document !== 'undefined') {
+    const lbl = document.getElementById('turnLabel');
+    if (lbl) {
+      const fName = playerFactionCfg().name.toUpperCase();
+      lbl.textContent = `CYCLE ${String(G.turn).padStart(2, '0')} // ${fName}`;
+    }
+  }
+  refreshSystemIntel();
+  refreshIncome();
+  saveCampaign();
+  uiHooks.render();
+}
+
