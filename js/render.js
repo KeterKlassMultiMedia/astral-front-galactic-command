@@ -221,7 +221,7 @@ function spriteArmorPanel(ctx, pts, fill, edge) {
 export function drawNavalSprite(ctx, u) {
   const f = spriteFaction(u.side), r = u.radius, type = u.ship?.type || 'CORVETTE';
   ctx.save();
-  // Lightweight layered thruster bloom (no per-frame shadowBlur)
+  // Lightweight layered thruster bloom (no per-frame blur filters)
   ctx.fillStyle = f.glow;
   ctx.globalAlpha = 0.22;
   for (const yy of [-r * 0.34, r * 0.34]) {
@@ -926,8 +926,9 @@ function updateCombatVfx(combat) {
       snap.hitFlash = 0.13;
       snap.hitShield = shdLoss > hpLoss;
       if (!simAddedFloat) {
+        const idHash = String(u.id || '').charCodeAt(0) || 0;
         pushCapped(combatVfx.ticks, {
-          x: u.x + ((u.id.charCodeAt(0) % 7) - 3) * 2.5,
+          x: u.x + ((idHash % 7) - 3) * 2.5,
           y: u.y - u.radius - 10,
           text: `-${Math.round(totalLoss)}`,
           color: snap.hitShield ? '#7dd3fc' : (u.side === 'P' ? '#fda4af' : '#fde68a'),
@@ -984,17 +985,20 @@ function updateCombatVfx(combat) {
         maxLife: 1.0
       }, MAX_RENDER_TICKS);
       os.owner = obj.owner;
-    } else if (curBucket !== os.bucket && curBucket !== 0) {
-      const pct = Math.min(100, Math.abs(curBucket) * 25);
-      pushCapped(combatVfx.ticks, {
-        x: obj.x,
-        y: obj.y - obj.r - 12,
-        text: `${curBucket > 0 ? '+' : '-'}${pct}% CAP`,
-        color: curBucket > 0 ? '#7dd3fc' : '#fda4af',
-        size: 10,
-        life: 0.72,
-        maxLife: 0.72
-      }, MAX_RENDER_TICKS);
+      os.bucket = curBucket;
+    } else if (curBucket !== os.bucket) {
+      if (curBucket !== 0) {
+        const pct = Math.min(100, Math.abs(curBucket) * 25);
+        pushCapped(combatVfx.ticks, {
+          x: obj.x,
+          y: obj.y - obj.r - 12,
+          text: `${curBucket > 0 ? '+' : '-'}${pct}% CAP`,
+          color: curBucket > 0 ? '#7dd3fc' : '#fda4af',
+          size: 10,
+          life: 0.72,
+          maxLife: 0.72
+        }, MAX_RENDER_TICKS);
+      }
       os.bucket = curBucket;
     }
   }
@@ -1024,7 +1028,7 @@ export function drawCombat(longPressState = null) {
       const s = TWINKLE_STARS[i];
       const sx = ((s.x * w - cx * 0.08) % w + w) % w;
       const sy = ((s.y * h - cy * 0.08) % h + h) % h;
-      cCtx.globalAlpha = 0.25 + 0.35 * Math.sin(state.animTime * s.speed + s.phase);
+      cCtx.globalAlpha = 0.22 + 0.36 * (0.5 + 0.5 * Math.sin(state.animTime * s.speed + s.phase));
       cCtx.fillStyle = s.color;
       cCtx.fillRect(sx, sy, s.r, s.r);
     }
@@ -1114,7 +1118,7 @@ export function drawCombat(longPressState = null) {
       cCtx.rotate(o.angle || 0);
       if (o.ttl != null) {
         const pulse = 0.55 + 0.35 * Math.sin(state.animTime * 8);
-        // Layered energy field rim (zero shadowBlur)
+        // Layered energy field rim (no per-frame blur filters)
         cCtx.fillStyle = `rgba(56, 189, 248, ${(0.12 + pulse * 0.08).toFixed(2)})`;
         cCtx.fillRect(-o.r - 4, -o.r * 0.65 - 4, (o.r + 4) * 2, (o.r * 0.65 + 4) * 2);
         cCtx.fillStyle = `rgba(56, 189, 248, ${(0.22 + pulse * 0.14).toFixed(2)})`;
@@ -1202,7 +1206,7 @@ export function drawCombat(longPressState = null) {
     cCtx.restore();
   }
 
-  // Projectiles with crisp tracer tails & layered core glow (zero shadowBlur)
+  // Projectiles with crisp tracer tails & layered core glow (no per-frame blur filters)
   for (const p of combat.projectiles) {
     cCtx.save();
     if (p.trail && p.trail.length > 1) {
@@ -1281,7 +1285,7 @@ export function drawCombat(longPressState = null) {
     cCtx.restore();
   }
 
-  // Radial shockwaves (simulation + render-side, strictly capped, zero shadowBlur)
+  // Radial shockwaves (simulation + render-side, strictly capped, no per-frame blur filters)
   const simShockwaves = combat.shockwaves || [];
   const swStart = Math.max(0, simShockwaves.length - MAX_RENDER_SHOCKWAVES);
   for (let i = swStart; i < simShockwaves.length; i++) {
@@ -2058,7 +2062,7 @@ export function drawGalaxy(mapCtx, w, h) {
     const isContested = sys.intel !== 'UNKNOWN' && (sys.owner === 'C' || hasMixedFleets || sys.planets.some(p => p.blockaded));
     const pal = getOwnerPalette(sys.owner, sys.intel);
 
-    // Subtle pulse rings on contested or jump-target systems (no shadowBlur)
+    // Subtle pulse rings on contested or jump-target systems (no per-frame blur filters)
     if (isContested) {
       const pWave = 0.5 + 0.5 * Math.sin(tAnim * 3.8 + sys.x * 0.1);
       mapCtx.save();
